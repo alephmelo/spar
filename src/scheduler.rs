@@ -55,6 +55,8 @@ pub const SKILLS: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Objective {
+    pub difficulty: crate::path::Difficulty,
+    pub difficulty_guidance: &'static str,
     pub skill: String,
     pub mode: Mode,
     pub variation: String,
@@ -111,6 +113,8 @@ pub fn select(profile: &Profile, history: &[Observation]) -> Objective {
         .filter(|h| h.skill == skill && !h.assisted)
         .count();
     Objective {
+        difficulty: crate::path::Difficulty::Easy,
+        difficulty_guidance: crate::path::Difficulty::Easy.guidance(),
         skill,
         mode,
         variation: if independent >= 3 {
@@ -145,7 +149,7 @@ pub fn select(profile: &Profile, history: &[Observation]) -> Objective {
 /// Keep learning objectives separate from the randomly shortlisted operations.
 pub fn vary(objective: &mut Objective, profile: &Profile, recent: &[RecentRep]) {
     objective.topic_candidates =
-        crate::topics::shortlist(&objective.skill, profile.minutes, recent);
+        crate::topics::shortlist(&objective.skill, profile.minutes, objective.difficulty, recent);
     // A due test-writing objective keeps priority; other modes avoid long streaks.
     if objective.mode != Mode::Test
         && recent.len() >= 2

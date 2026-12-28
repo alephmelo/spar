@@ -57,6 +57,30 @@ impl Store {
         Ok(settings)
     }
 
+    /// Use all real attempts, not the recent-history window or prepared reps.
+    pub fn path_progress(&self, profile: &str) -> Result<crate::path::Progress> {
+        let mut progress = crate::path::Progress::default();
+        let mut query = self.db.prepare(
+            "SELECT a.json,r.json FROM attempts a JOIN reps r ON r.id=a.rep_id WHERE a.profile=?1 AND r.profile=?1"
+        )?;
+        let rows = query.query_map([profile], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (attempt, rep) = row?;
+            let attempt: Attempt = serde_json::from_str(&attempt)?;
+            if attempt.outcome != "passed" || attempt.hints > 0 || attempt.viewed_solution {
+                continue;
+            }
+            let rep: Rep = serde_json::from_str(&rep)?;
+            if let (Some(level), Some(topic)) = (rep.difficulty, rep.topic) {
+                let milestone = &mut progress.levels[level.index()];
+                milestone.completed.insert(attempt.rep_id);
+                milestone.topics.insert(serde_json::to_string(&topic)?);
+                milestone.modes.insert(rep.mode.to_string());
+            }
+        }
+        Ok(progress)
+    }
+
     pub fn save_generation_settings(&self, settings: &GenerationSettings) -> Result<()> {
         settings.validate()?;
         self.db.execute(

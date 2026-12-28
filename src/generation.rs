@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
-pub const CONTRACT_VERSION: &str = "generation-v5";
+pub const CONTRACT_VERSION: &str = "generation-v6";
 
 fn prose(value: &str) -> bool {
     !value.chars().any(char::is_control)
@@ -342,6 +342,7 @@ impl GeneratedRep {
             explanation: self.explanation.0,
             design: None,
             topic: Some(self.topic),
+            difficulty: Some(objective.difficulty),
         };
         rep.validate()?;
         Ok(rep)

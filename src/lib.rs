@@ -1,6 +1,7 @@
 pub mod config;
 pub mod generation;
 pub mod model;
+pub mod path;
 pub mod process;
 pub mod provider;
 pub mod runner;

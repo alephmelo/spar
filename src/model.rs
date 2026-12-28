@@ -179,6 +179,9 @@ pub struct Rep {
     /// Model-selected subtopic from the app shortlist; category is derived from ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<crate::topics::TopicId>,
+    /// App-selected difficulty; absent in older packages, whose level is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<crate::path::Difficulty>,
 }
 
 impl Rep {
