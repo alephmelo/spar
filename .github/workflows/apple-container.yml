@@ -3,14 +3,25 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
   containers:
-    # Use a dedicated Apple silicon Mac with macOS 26+, Rust, and container installed.
+    # Dedicated Apple silicon Mac with macOS 26+, Xcode command line tools and container.
     runs-on: [self-hosted, macOS, ARM64, spar-container]
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       SPAR_RUNNER: apple
+      BLOOD_NO_VERDICT_CACHE: "1"
+      BLOOD_JOBS: "1"
     steps:
       - uses: actions/checkout@v4
-      - run: cargo run --locked -- setup
-      - run: cargo test --locked -- --ignored --test-threads=1
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+        with:
+          cache: "false"
+      - name: Fetch locked packages
+        run: |
+          blood pkg fetch
+          git diff --exit-code -- package.blood package.lock
+      - run: blood --frozen build --dev -o ./spar
+      - run: ./spar --data-dir "$RUNNER_TEMP/spar-ci" setup
+      - run: blood --frozen test --tag container --show-output

@@ -1,0 +1,195 @@
+namespace spar
+
+@derive(Copy, std.Eq)
+pub enum Pane { Brief, Code, Tests, Results, Output }
+
+pub fn Pane.next(p: Pane) -> Pane {
+    match p { .Brief => .Code, .Code => .Tests, .Tests => .Results, .Results => .Output, .Output => .Brief }
+}
+
+@derive(Copy, std.Eq)
+pub enum Modal { None, Help, Find, Solution, Replace }
+
+@derive(Copy, std.Eq)
+pub enum UiAction { None, Prepare, Assess, External, Cancel, Quit }
+
+@derive(Copy, std.Eq)
+pub enum Detail { Checks, Reference, History, Failure }
+
+pub enum Save { Draft, Hint, Reveal, Passed, Reject(str) }
+
+pub struct Workspace {
+    pub launch: Launch
+    pub session: Option<Session> = .None
+    pub code: Editor
+    pub tests: Editor
+    pub brief: Article = Article {}
+    pub results: Article = Article {}
+    pub output: Article = Article {}
+    pub help: Article = Article {}
+    pub layout: Layout = Layout {}
+    pub focus: Pane = .Code
+    pub modal: Modal = .None
+    pub detail: Detail = .Checks
+    pub search: str = ""
+    pub target: Pane = .Code
+    pub status: str = ""
+    pub result: Option<Evaluation> = .None
+    pub stale: bool = false
+    pub request: UiAction = .None
+    pub busy: bool = false
+    pub active: u64 = 0
+    pub last_input: u64 = 0
+    pub last_save: u64 = 0
+    pub tick: u64 = 0
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+pub fn Workspace.new(launch: Launch) -> Workspace {
+    let l = launch.profile.language
+    let w = Workspace { launch: launch.clone(), code: Editor.new("", l), tests: Editor.new("", l) }
+    w.brief.set(EMPTY_BRIEF)
+    w.results.set("F6 prepares your first rep.")
+    w.output.set("No output yet.")
+    w.help.set(HELP)
+    w.restart_clock()
+    w
+}
+
+pub fn Workspace.restart_clock(mut w: Workspace) {
+    w.tick = std.perf.now_ns()
+    w.last_input = w.tick
+    w.last_save = w.tick
+}
+
+pub fn Workspace.done(w: Workspace) -> bool {
+    w.session is .Some(s) && s.attempt.outcome != "in-progress"
+}
+
+pub fn Workspace.default_pane(w: Workspace) -> Pane {
+    if w.session is .Some(s) && s.rep.mode == .Test { .Tests } else { .Code }
+}
+
+pub fn Workspace.editable(w: Workspace, pane: Pane) -> bool {
+    !w.busy && !w.done() && w.session.is_some() && (pane == .Tests || (pane == .Code && w.default_pane() == .Code))
+}
+
+pub fn Workspace.time(mut w: Workspace, now: u64) {
+    if w.session.is_some() && !w.busy && !w.done() {
+        let until = std.num.min(now, w.last_input + 60 * SECOND)
+        w.active += remaining(until, w.tick)
+    }
+    w.tick = now
+}
+
+pub fn Workspace.checks(mut w: Workspace) {
+    w.detail = .Checks
+    if w.session is .Some(s) && w.result is .Some(r) {
+        let (summary, logs) = feedback(s, r, w.stale)
+        w.results.set(summary)
+        w.output.set(logs)
+    } else {
+        w.results.set("F5 runs the checks. Keep coding with the problem in view.")
+        w.output.set("No output yet. Use print or console.log, then F5.")
+    }
+}
+
+pub fn Workspace.edited(mut w: Workspace) {
+    if w.result.is_some() && !w.stale {
+        w.stale = true
+        w.checks()
+    }
+    w.status = "Edited · Ctrl+S save"
+}
+
+pub fn Workspace.show_error(mut w: Workspace, e: Error) {
+    w.status = terminal.sanitize(e.message)
+    w.detail = .Failure
+    w.results.set("Could not finish · ${e.message}\n\nF5 retries checks. F6 retries preparation. Esc saves.")
+}
+
+pub fn Workspace.load(mut w: Workspace, s: Session) {
+    let launch = w.launch.clone()
+    w = Workspace.new(launch)
+    w.code = Editor.new(s.attempt.code, s.rep.language)
+    w.tests = Editor.new(s.attempt.tests, s.rep.language)
+    w.active = s.attempt.active_seconds * SECOND
+    w.session = .Some(s.clone())
+    w.focus = w.default_pane()
+    w.target = w.focus
+    w.brief.set(brief(s))
+    w.status = if launch.demo { "Preview · temporary history · no model calls" } else { "Ready · your draft saves automatically" }
+    w.checks()
+}
+
+pub fn Workspace.next(mut w: Workspace, mut db: bsqlite.Database) needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    if next_cached(mut db, w.launch.profile)? is .Some(s) {
+        w.load(s)
+    } else if w.launch.demo {
+        w.status = "Preview complete. Run spar init to start your own practice."
+    } else {
+        let launch = w.launch.clone()
+        w = Workspace.new(launch)
+        w.request = .Prepare
+    }
+}
+
+// Save the complete attempt and its queue state in one transaction. Publish a
+// new hint, reference, or completion only after that transaction succeeds.
+pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) needs {
+    std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    let .Some(s) = w.session else { return }
+    let a = s.attempt.clone()
+    a.code = w.code.doc.to_str()
+    a.tests = w.tests.doc.to_str()
+    a.active_seconds = w.active / SECOND
+    if a.outcome == "in-progress" {
+        match action {
+            .Draft => {}
+            .Hint => a.hints = std.num.min(a.hints + 1, s.rep.hints.len())
+            .Reveal => a.viewed_solution = true
+            .Passed => a.outcome = "passed"
+            .Reject(reason) => a.outcome = reason.clone()
+        }
+    }
+    save_attempt(mut db, a)?
+    w.code.saved = a.code.clone()
+    w.tests.saved = a.tests.clone()
+    w.last_save = std.perf.now_ns()
+    let current = Session { rep: s.rep.clone(), attempt: move a }
+    if action is .Hint {
+        w.brief.set(brief(current))
+        w.status = "Hint ${current.attempt.hints} of ${current.rep.hints.len()} revealed"
+    }
+    if action is .Reveal {
+        w.results.set(solution(current))
+        w.detail = .Reference
+        w.focus = .Results
+        w.status = "Reference · Esc returns to editing"
+    }
+    w.session = .Some(move current)
+}
+
+pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outcome: Outcome) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random
+} fails { Error } {
+    match move outcome {
+        .Prepared(_) => {
+            if w.session.is_none() { w.next(mut db)? }
+            else { w.status = "One more validated rep ready." }
+        }
+        .Graded(evaluation) => {
+            let passed = evaluation.passed()
+            if passed { w.save(mut db, .Passed)? }
+            w.result = .Some(move evaluation)
+            w.stale = false
+            w.checks()
+            w.status = if passed { "Rep complete · F6 next" } else { "Checks finished · Alt+4 results · Alt+O output" }
+        }
+        .Ready => w.status = "Runners ready"
+    }
+}

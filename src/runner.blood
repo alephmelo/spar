@@ -1,0 +1,221 @@
+/// Host commands and mounts are fixed here. Exercise code is written only to
+/// a disposable snapshot and is never passed to a host interpreter.
+namespace spar
+
+@derive(Copy, std.Eq)
+pub enum Engine { Apple, Docker }
+
+priv fn engine() -> Engine needs { std.sys.Env } fails { Error } {
+    let choice = std.sys.Env.var("SPAR_RUNNER") ?? "auto"
+    match choice {
+        "auto" => if std.os.target() == .MacOs { .Apple } else { .Docker }
+        "apple" => .Apple
+        "docker" => .Docker
+        _ => fail stop("SPAR_RUNNER must be auto, apple, or docker")
+    }
+}
+
+pub fn Engine.name(e: Engine) -> str { if e == .Apple { "Apple container" } else { "Docker" } }
+pub fn Engine.program(e: Engine) -> str { if e == .Apple { "container" } else { "docker" } }
+
+priv fn require_image(e: Engine, l: Language, job: std.sync.Channel<str>) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let result = invoke(e.program(), ["image", "inspect", l.image()], 10, job)?
+    if !result.success { fail stop("${e.name()} runner image or service unavailable. Run `spar setup`.") }
+}
+
+priv fn available(e: Engine, l: Language, job: std.sync.Channel<str>) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    if e == .Apple && std.os.target() != .MacOs {
+        fail stop("Apple container requires an Apple silicon Mac. Set SPAR_RUNNER=docker on other platforms.")
+    }
+    let help = invoke(e.program(), ["run", "--help"], 10, job) catch {
+        _ => { check_cancelled(job)?; fail stop("Install and start ${e.name()}, then run `spar setup`.") }
+    }
+    if !help.success { fail stop("${e.name()} CLI is unavailable") }
+    let text = help.text()
+    for flag in ["--network", "--read-only", "--cap-drop", "--user", "--memory", "--cpus", "--ulimit", "--mount", "--tmpfs"] {
+        if !text.contains(flag) { fail stop("Update ${e.name()}. Missing $flag") }
+    }
+    require_image(e, l, job)?
+}
+
+priv fn container_args(e: Engine, path: str, language: Language, name: str) -> Vec<str> {
+    let args: Vec<str> = [
+        "run", "--rm", "--name", name.clone(), "--network=none", "--read-only", "--cap-drop=ALL",
+        "--user=65534:65534", "--cpus=1", "--ulimit=nofile=64:64",
+    ]
+    let limits: Vec<str> = match e {
+        .Apple => ["--platform=linux/arm64", "--progress=none", "--no-dns", "--memory=512m", "--ulimit=nproc=32:32"]
+        .Docker => ["--pull=never", "--security-opt=no-new-privileges", "--memory=128m", "--memory-swap=128m",
+                    "--pids-limit=32", "--log-driver=none"]
+    }
+    for flag in limits { args.push(flag.clone()) }
+    args.push("--tmpfs=/tmp:rw,noexec,nosuid,size=16m")
+    args.push("--workdir=/rep")
+    args.push("--mount")
+    args.push("type=bind,source=$path,target=/rep,readonly")
+    args.push(language.image())
+    if e == .Apple {
+        args.push("/bin/busybox")
+        args.push("setpriv")
+        args.push("--nnp")
+    }
+    match language {
+        .Python => for a in ["python", "-B", "-u", "harness.py"] { args.push(a.clone()) }
+        .Typescript => for a in ["node", "--disable-warning=ExperimentalWarning", "harness.ts"] { args.push(a.clone()) }
+    }
+    args
+}
+
+pub struct Script { pub name: str, pub code: str }
+
+@derive(std.Json)
+pub struct CheckResult {
+    pub name: str
+    pub status: str
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub detail: str = ""
+}
+
+pub struct Evaluation { pub checks: Vec<CheckResult> }
+
+pub fn Evaluation.passed(result: Evaluation) -> bool {
+    !result.checks.is_empty() && result.checks.all { c => c.status == "passed" }
+}
+
+pub fn Evaluation.assertion_failed(result: Evaluation) -> bool {
+    result.checks.any { c => c.status == "failed" } && !result.checks.any { c => c.status == "error" }
+}
+
+priv fn harness(l: Language, scripts: Vec<Script>) -> str {
+    if l == .Python {
+        let pairs: Vec<Vec<str>> = []
+        for s in scripts { pairs.push([s.name.clone(), s.code.clone()]) }
+        let encoded = std.json.encode(std.json.encode(pairs))
+        return "$PYTHON_HARNESS\nrun($encoded)\n"
+    }
+    let text = TYPESCRIPT_HARNESS
+    for s in scripts {
+        text.push("\nawait check(${std.json.encode(s.name)}, async () => {\n${s.code}\n});\n")
+    }
+    text.push("\nrawOut('\\nSPAR_RESULTS:' + JSON.stringify(results) + '\\n');\n")
+    text
+}
+
+priv fn snapshot_file(root: str, file: str, text: str) needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(root, file)
+    std.sys.write_text(path, text) catch { e => fail io_problem("Cannot write exercise snapshot", e) }
+    file_mode(path, 0o644)?
+}
+
+priv fn limited(s: str, max_bytes: u64) -> str from {} {
+    if s.len() <= max_bytes { return s.clone() }
+    let clipped: view str = s[0..s.floor_char_boundary(max_bytes)]
+    clipped.to_owned()
+}
+
+priv fn execution_error(scripts: Vec<Script>, detail: str, output: Output) -> Evaluation {
+    let results: Vec<CheckResult> = []
+    for s in scripts {
+        let first = results.is_empty()
+        results.push(CheckResult {
+            name: s.name.clone(), status: "error", detail: detail.clone(),
+            stdout: if first { limited(output.stdout, 16000) } else { "" },
+            stderr: if first { limited(output.stderr, 16000) } else { "" },
+        })
+    }
+    Evaluation { checks: move results }
+}
+
+priv fn parse_results(scripts: Vec<Script>, output: Output) -> Evaluation fails { Error } {
+    if output.timed_out { return execution_error(scripts, "Operation timed out", output) }
+    if !output.success { return execution_error(scripts, "Execution exited unsuccessfully", output) }
+    let json: Option<str> = .None
+    for line in output.stdout.lines() {
+        if (try std.text.strip_prefix(line, "SPAR_RESULTS:")) is .Ok(payload) { json = .Some(payload.clone()) }
+    }
+    let .Some(text) = json else {
+        return execution_error(scripts, "Runner produced no results (early exit or excessive output)", output)
+    }
+    let results = std.json.decode<Vec<CheckResult>>(text) catch { _ => fail problem("Runner produced invalid results") }
+    require(results.len() == scripts.len(), "Runner result count mismatch")?
+    for i in 0..results.len() {
+        let r = results[i]
+        require(r.name == scripts[i].name && (r.status == "passed" || r.status == "failed" || r.status == "error"),
+            "Runner result mismatch")?
+    }
+    Evaluation { checks: move results }
+}
+
+priv fn container_present(e: Engine, name: str, all: bool) -> bool needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let args: Vec<str> = if e == .Apple { ["list", "--quiet"] } else { ["ps", "--format", "{{.Names}}"] }
+    if all { args.push("--all") }
+    let listing = std.sys.run_bytes(command(e.program(), move args, 5), 1_000_000) catch {
+        err => fail io_problem("Cannot list containers", err)
+    }
+    require(listing.status == .Code(0) && !listing.truncated, "Could not verify container cleanup")?
+    std.text.from_utf8_lossy(listing.stdout).lines().contains(name)
+}
+
+priv fn remove_container(e: Engine, name: str) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    // Cleanup has an independent deadline even after the job has been cancelled.
+    let cmd = command(e.program(), ["rm", "--force", name.clone()], 10)
+    let result = std.sys.run_bytes(cmd, 128000) catch { err => fail io_problem("Cannot remove $name", err) }
+    // --rm can win the race with a forced removal.
+    if result.status != .Code(0) && container_present(e, name, true)? {
+        fail stop("Could not remove $name. Check ${e.name()} and remove this container.")
+    }
+}
+
+priv fn evaluate(e: Engine, l: Language, code: str, scripts: Vec<Script>, job: std.sync.Channel<str>, seconds: u64 = 30) -> Evaluation needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random
+} fails { Error } {
+    run_snapshot(e, l, code, scripts, job, seconds, "spar-${new_id()?}")?
+}
+
+priv fn run_snapshot(e: Engine, l: Language, code: str, scripts: Vec<Script>, job: std.sync.Channel<str>,
+    seconds: u64, name: str) -> Evaluation needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Error } {
+    check_cancelled(job)?
+    require_image(e, l, job)?
+    require(code.len() <= 32000 && scripts.all { s => s.code.len() <= 32000 }, "Workspace file exceeds 32 KB")?
+    let dir = std.r#test.TempDir.with_prefix("spar-run") catch { err => fail io_problem("Cannot create exercise snapshot", err) }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let path = dir.path()
+    require(!path.contains(","), "The temporary path contains a comma. Set TMPDIR to a mountable path.")?
+    snapshot_file(path, "solution.${l.extension()}", code)?
+    snapshot_file(path, "harness.${l.extension()}", harness(l, scripts))?
+    snapshot_file(path, "package.json", r#"{"type":"module"}"#)?
+    // Grant traversal of this snapshot to the unprivileged container user.
+    file_mode(path, 0o755)?
+    let cmd = command(e.program(), container_args(e, path, l, name), seconds)
+    let result = run_process(cmd, b"", job) catch { err => {
+        remove_container(e, name)?
+        fail move err
+    } }
+    if !result.success { remove_container(e, name)? }
+    parse_results(scripts, result)?
+}
+
+priv fn setup(e: Engine, job: std.sync.Channel<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Error } {
+    if e == .Apple {
+        if std.os.target() != .MacOs { fail stop("Apple container requires an Apple silicon Mac") }
+        report(job, "Starting Apple container and preparing its Linux kernel…")?
+        let status = invoke(e.program(), ["system", "start", "--enable-kernel-install"], 600, job)?
+        require(status.success, "Apple container could not start. Run `container system start --enable-kernel-install` for details.")?
+    }
+    let languages: Vec<Language> = [.Python, .Typescript]
+    for l in languages {
+        report(job, "Preparing ${l.label()} runner with ${e.name()}…")?
+        let args: Vec<str> = match e {
+            .Apple => ["image", "pull", "--platform", "linux/arm64", "--progress", "none", l.image()]
+            .Docker => ["pull", l.image()]
+        }
+        let pull = invoke(e.program(), move args, 300, job)?
+        require(pull.success, "${e.name()} image download failed. Check the service and your connection.")?
+        let code = if l == .Python { "def solve(value): return value" } else { "export function solve(value: any) { return value; }" }
+        let assertion = if l == .Python { "assert solve(42) == 42" } else { "assert.equal(solve(42), 42);" }
+        let scripts: Vec<Script> = [Script { name: "Runner setup", code: move assertion }]
+        let result = evaluate(e, l, code, scripts, job, 300)?
+        require(result.passed(), "${l.label()} runner setup check failed")?
+    }
+}

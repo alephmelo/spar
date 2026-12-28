@@ -1,0 +1,115 @@
+namespace spar
+
+// Support quoted executable paths and editor flags without evaluating a
+// shell command. The workspace path is always its own final argument.
+priv fn editor_command(spec: str, file: str) -> std.sys.Command fails { Error } {
+    let words: Vec<str> = []
+    let word = ""
+    let quoted: u8 = 0
+    let escaped = false
+    let active = false
+    let i: u64 = 0
+    while i < spec.len() {
+        let c = spec.byte(i)
+        let next = next_char(spec, i)
+        if escaped { word.push(spec[i..next]); escaped = false }
+        else if c == '\\' && quoted != '\'' { escaped = true }
+        else if quoted != 0 {
+            if c == quoted { quoted = 0 } else { word.push(spec[i..next]) }
+        } else if c == '"' || c == '\'' { quoted = c }
+        else if std.text.is_ascii_space(c) {
+            if active { words.push(move word); word = ""; active = false }
+            i = next
+            continue
+        } else { word.push(spec[i..next]) }
+        active = true
+        i = next
+    }
+    require(quoted == 0 && !escaped, "Invalid quoting in VISUAL or EDITOR")?
+    if active { words.push(move word) }
+    require(!words.is_empty() && !words[0].is_empty(), "VISUAL or EDITOR cannot be empty")?
+    let cmd = std.sys.command(words[0])
+    for n in 1..words.len() { cmd.args.push(words[n].clone()) }
+    cmd.args.push(file.clone())
+    cmd
+}
+
+priv fn workspace_dir(root: str, id: str) -> str needs { std.sys.Fs } fails { Error } {
+    let _ = std.Uuid.parse(id) catch { _ => fail stop("Invalid attempt ID") }
+    let base = std.path.join(root, "workspaces")
+    let dir = std.path.join(base, id)
+    for path in [base.clone(), dir.clone()] {
+        let created = try std.sys.Fs.create_dir(path)
+        if created is .Err(err) && err.kind != .Exists { fail io_problem("Cannot create workspace", err) }
+        let resolved = std.sys.Fs.resolve(path) catch { e => fail io_problem("Cannot resolve workspace", e) }
+        require(resolved == path, "The editor workspace must be a local directory without symlinks")?
+        file_mode(path, 0o700)?
+    }
+    dir
+}
+
+priv fn external_editor(mut w: Workspace, mut db: bsqlite.Database) needs {
+    std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    let .Some(s) = w.session else { return }
+    let dir = workspace_dir(w.launch.root, s.attempt.id)?
+    let ext = s.rep.language.extension()
+    let code = std.path.join(dir, "solution.$ext")
+    let tests = std.path.join(dir, "tests.$ext")
+    std.sys.Fs.write_atomic(code, w.code.doc.text()) catch { e => fail io_problem("Cannot export code", e) }
+    std.sys.Fs.write_atomic(tests, w.tests.doc.text()) catch { e => fail io_problem("Cannot export tests", e) }
+    let edit_tests = w.focus == .Tests || s.rep.mode == .Test
+    let file = if edit_tests { tests.clone() } else { code.clone() }
+    let spec = std.sys.Env.var("VISUAL") ?? (std.sys.Env.var("EDITOR") ?? "vi")
+    let cmd = editor_command(spec, file)?
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail io_problem("Cannot start external editor", e) }
+    let status = std.sys.IoChild.wait(move child) catch { e => fail io_problem("Cannot wait for external editor", e) }
+    require(status == .Code(0), "External editor exited unsuccessfully")?
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, FILE_LIMIT) catch {
+        _ => fail stop("Cannot import edited file. Use a regular file of at most 32 KB.")
+    }
+    let text = bytes.to_str() catch { _ => fail stop("The edited file must contain UTF-8 text") }
+    let changed = if edit_tests {
+        w.tests.select_all()
+        w.tests.insert(text)?
+    } else {
+        w.code.select_all()
+        w.code.insert(text)?
+    }
+    if changed { w.edited() }
+    w.save(mut db, .Draft)?
+    w.status = "External changes loaded and saved."
+}
+
+priv fn clipboard_command(read: bool) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = if std.os.target() == .MacOs {
+        std.sys.command(if read { "pbpaste" } else { "pbcopy" })
+    } else if std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some() {
+        let tool = std.sys.command(if read { "wl-paste" } else { "wl-copy" })
+        if read { tool.args.push("--no-newline") }
+        tool
+    } else {
+        let tool = std.sys.command("xclip")
+        tool.args = ["-selection", "clipboard", if read { "-out" } else { "-in" }]
+        tool
+    }
+    cmd.timeout_ns = 3 * SECOND
+    cmd
+}
+
+priv fn clipboard(mut e: Editor, key: u32) -> bool needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let read = key == 'v'
+    require(read || !e.selection.is_empty(), "Select text to copy first.")?
+    let job = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move job)
+    let input = if read { "" } else { e.selected() }
+    let msg = "Clipboard unavailable. Use your terminal’s copy and paste shortcuts."
+    let result = run_process(clipboard_command(read), input, job) catch { _ => fail stop(msg.clone()) }
+    require(result.success, msg)?
+    if read { return e.insert(result.stdout)? }
+    if key == 'x' { return e.insert("")? }
+    false
+}

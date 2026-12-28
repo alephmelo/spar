@@ -1,0 +1,17 @@
+Package {
+    name: "spar"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "spar.main"
+    src: "src"
+    ffi: Ffi {}
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.doc", source: .Blood }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "pty", source: .Blood, allow_ffi: true }, Dep { name: "vt", source: .Blood }]
+}

@@ -1,0 +1,237 @@
+namespace spar
+
+priv const EMPTY_BRIEF: str = "Your agent sets the challenge. You write the code.\n\nGeneration uses your Codex allowance and sends your selected profile, recent exercise families and feedback.\n\nRun `spar doctor` or `spar setup` to check your installation. F6 retries. Ctrl+Q closes."
+
+priv const HELP: str = r#"MOVE AROUND
+Alt+1…4 / Shift+Tab       Focus a pane
+Alt+↑/↓ or Alt+PgUp/Dn    Scroll the brief while editing
+Click / drag / wheel      Place cursor, select, scroll
+Alt+O                     Expand output or return to results
+
+EDIT
+Ctrl+Z / Ctrl+Y            Undo / redo
+Ctrl+C / Ctrl+X / Ctrl+V   Copy / cut / paste
+Shift+arrows / Ctrl+A     Select text / select all
+Tab / Enter               Indent / newline with indentation
+Ctrl+F / Ctrl+G            Find / next match
+Ctrl+S / F3                Save / external editor
+
+PRACTISE
+F1 brief    F2 hint       F4 solution    F5 run checks
+F6 next     F7 history    F8 replace     F9 prepare more
+Esc save / cancel         Ctrl+Q save and quit
+F10 or Esc closes this guide."#
+
+priv fn brief(s: Session) -> str {
+    let r = s.rep
+    let out = ""
+    let hints = std.num.min(s.attempt.hints, r.hints.len())
+    if hints > 0 { out.push("HINT $hints\n${r.hints[hints - 1]}\n\n") }
+    // Lead with the actual exercise, even in a two-line compact viewport.
+    out.push("${r.brief}\n\nSTARTING POINT\n${r.mode.starting_point()}")
+    if r.examples.is_empty() { out.push("\n\nEXAMPLES\n```\n${r.visible_tests.trim()}\n```") }
+    for i in 0..r.examples.len() {
+        let ex = r.examples[i]
+        out.push("\n\nEXAMPLE ${i + 1}\nInput: ${ex.input_json}\nOutput: ${ex.output_json}\n${ex.explanation}")
+    }
+    out.push("\n\nREQUIREMENTS\n")
+    for item in r.requirements { out.push("${item.id}  ${item.description}\n") }
+    if (r.checks.any { c => c.name.is_some() }) {
+        out.push("\nCHECK COVERAGE\n")
+        for i in 0..r.checks.len() { out.push("• ${r.checks[i].label(i)}\n") }
+    }
+    out.push("\nYOUR TESTS\n")
+    out.push(match r.mode {
+        .Build => "Optional. Add your own checks in Tests.\n"
+        .Debug => "Add a regression test that passes your fix and fails the original implementation.\n"
+        .Test => "Write tests that pass the provided implementation and catch every hidden buggy version.\n"
+    })
+    out.push(match r.language {
+        .Python => "assert solve(value) == expected\nF5 runs checks. print output appears in Output.\n"
+        .Typescript => "assert.deepEqual(solve(value), expected);\nF5 runs checks. console.log output appears in Output.\n"
+    })
+    for i in 0..remaining(hints, 1) { out.push("\nHINT ${i + 1}\n${r.hints[i]}\n") }
+    out
+}
+
+priv fn solution(s: Session) -> str {
+    let r = s.rep
+    "REFERENCE IMPLEMENTATION\n```\n${r.reference}\n```\n\nREFERENCE TESTS\n```\n${r.reference_tests}\n```\n\n${r.explanation}"
+}
+
+priv fn feedback(s: Session, result: Evaluation, stale: bool) -> (str, str) {
+    let banner = if stale { "Previous run · edited since check\n" } else { "" }
+    let passed: u64 = 0
+    for c in result.checks { if c.status == "passed" { passed += 1 } }
+    let done = s.attempt.outcome == "passed"
+    let suffix = if done { " · Rep complete" } else { "" }
+    let results = "$banner$passed / ${result.checks.len()} checks passed$suffix\n"
+    let output = ""
+    for ok in [false, true] {
+        for c in result.checks {
+            if (c.status == "passed") != ok { continue }
+            let mark = match c.status { "passed" => "✓", "failed" => "×", _ => "!" }
+            let label = if c.status == "error" { " · syntax or runtime error" } else { "" }
+            results.push("$mark  ${c.name}$label\n")
+            if !ok {
+                for req in s.rep.requirements {
+                    if c.name.starts_with("${req.id} ") || c.name.contains("(${req.id})") || c.name == req.id {
+                        results.push("   ${req.description}\n")
+                    }
+                }
+            }
+            if !c.detail.is_empty() { output.push("${c.name} · detail\n${c.detail.trim_end()}\n\n") }
+            if !c.stdout.is_empty() { output.push("${c.name} · stdout\n${c.stdout.trim_end()}\n\n") }
+            if !c.stderr.is_empty() { output.push("${c.name} · stderr\n${c.stderr.trim_end()}\n\n") }
+        }
+    }
+    if done { results.push("\n${s.attempt.assistance()} · ${s.attempt.active_seconds}s active\n${s.rep.explanation}\n\nF6 starts your next rep.") }
+    if output.is_empty() { output.push("No output from this run.") }
+    (move results, "$banner$output")
+}
+
+// Indent nested values just enough to keep short records together. JSON
+// strings pass through the encoder so punctuation inside strings stays intact.
+priv fn format_value(v: std.json.Value, width: u64, depth: u64, prefix: u64) -> str {
+    if depth > 32 { return v.encode() }
+    let parts: Vec<str> = []
+    let (left, right) = match v {
+        .List { items } => {
+            for i in 0..items.len() { parts.push(format_value(items[i], remaining(width, 3), depth + 1, 0)) }
+            ("[", "]")
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = "${std.json.encode(keys[i])}: "
+                let value = format_value(values[i], remaining(width, 3), depth + 1, std.text.str_width(key))
+                parts.push("$key$value")
+            }
+            ("{", "}")
+        }
+        _ => return v.encode()
+    }
+    let line = "$left${std.text.join(parts, ", ")}$right"
+    if parts.is_empty() || (!line.contains("\n") && prefix + std.text.str_width(line) <= width) { return move line }
+    let block = std.text.join(parts, ",\n").replace("\n", "\n  ")
+    "$left\n  $block\n$right"
+}
+
+pub struct Fragment { pub text: str, pub tone: syntax.Tone }
+pub struct RichRow { pub pieces: Vec<Fragment> = [] }
+pub struct Article {
+    pub source: str = ""
+    pub rows: Vec<RichRow> = []
+    pub width: u64 = 0
+    pub top: u64 = 0
+}
+
+pub fn Article.set(mut a: Article, text: str) {
+    a.source = terminal.sanitize(text.replace("\t", "    "))
+    a.top = 0
+    a.width = 0
+}
+
+priv fn push_line(mut a: Article, line: str, spans: Vec<syntax.Span>, default_tone: syntax.Tone) {
+    let start: u64 = 0
+    let token: u64 = 0
+    loop {
+        let br = ui.tokens.wrap_break(line, start, line.len(), a.width)
+        let row = RichRow {}
+        let i = start
+        while i < br.end {
+            while token < spans.len() && spans[token].end <= i { token += 1 }
+            let tone = default_tone
+            let end = br.end
+            if token < spans.len() {
+                let span = spans[token]
+                if span.start <= i { tone = span.tone; end = std.num.min(end, span.end) }
+                else { end = std.num.min(end, span.start) }
+            }
+            let text: view str = line[i..end]
+            row.pieces.push(Fragment { text: text.to_owned(), tone })
+            i = end
+        }
+        a.rows.push(move row)
+        if br.next <= start || br.next >= line.len() { break }
+        start = br.next
+    }
+}
+
+priv fn code_line(mut a: Article, line: str, mut lexer: syntax.Lexer) {
+    let tokens: Vec<syntax.Span> = []
+    syntax.lex_line(mut lexer, line, mut tokens)
+    push_line(mut a, line, tokens, .Plain)
+}
+
+priv fn inline_line(mut a: Article, line: str, language: str) {
+    let source = ""
+    let spans: Vec<syntax.Span> = []
+    let from: u64 = 0
+    while from < line.len() {
+        let open = std.text.find_from(line, "`", from) ?? line.len()
+        if open == line.len() { break }
+        let tick = open + 1
+        while tick < line.len() && line.byte(tick) == '`' { tick += 1 }
+        let end = std.text.find_from(line, line[open..tick], tick) ?? line.len()
+        if end == line.len() { break }
+        source.push(line[from..open])
+        let lexer = syntax.start(language)
+        let tokens: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, line[tick..end], mut tokens)
+        for t in tokens {
+            let tone = if t.tone == .Plain || t.tone == .Variable { syntax.Tone.Info } else { t.tone }
+            spans.push(syntax.Span { start: source.len() + t.start, end: source.len() + t.end, tone })
+        }
+        source.push(line[tick..end])
+        from = end + (tick - open)
+    }
+    source.push(line[from..line.len()])
+    push_line(mut a, source, spans, .Plain)
+}
+
+priv fn heading(line: str) -> bool {
+    match line {
+        "REQUIREMENTS" | "STARTING POINT" | "CHECK COVERAGE" | "YOUR TASK" | "YOUR TESTS" | "INTERFACE" |
+        "INPUT" | "INPUT GUARANTEES" | "OUTPUT" | "CONSTRAINTS" | "REFERENCE IMPLEMENTATION" | "REFERENCE TESTS" |
+        "EDIT" | "MOVE AROUND" | "PRACTISE" => true
+        _ => line.starts_with("HINT ") || line.starts_with("EXAMPLE")
+    }
+}
+
+pub fn Article.layout(mut a: Article, width: u64, language: Language, markup: bool) {
+    if a.width == width && !a.rows.is_empty() { return }
+    a.rows.clear()
+    a.width = std.num.max(1, width)
+    let ext = language.extension()
+    let lexer = syntax.start(ext)
+    let fence = ""
+    let signature = false
+    let lines = a.source.split("\n")
+    for line in lines {
+        if !markup { push_line(mut a, line, [], .Plain); continue }
+        let raw = line.trim()
+        if !fence.is_empty() {
+            if raw.starts_with(fence) { fence = "" }
+            else { code_line(mut a, line, mut lexer) }
+        } else if raw.starts_with("```") || raw.starts_with("~~~") {
+            fence = raw[0..3].clone()
+            let tag = raw[3..raw.len()].trim()
+            lexer = syntax.start(if tag.is_empty() { ext } else { tag })
+        } else if heading(line) {
+            signature = line == "INTERFACE"
+            push_line(mut a, line, [], .Info)
+        } else if line.starts_with("Input: ") || line.starts_with("Output: ") {
+            let offset = if line.starts_with("Input: ") { 7u64 } else { 8u64 }
+            let json = try std.json.Value.parse(line[offset..line.len()])
+            if json is .Ok(value) {
+                push_line(mut a, line[0..offset - 1], [], .Info)
+                lexer = syntax.start("json")
+                for part in format_value(value, width, 0, 0).split("\n") { code_line(mut a, part, mut lexer) }
+            } else { inline_line(mut a, line, ext) }
+        } else if (signature && !raw.is_empty()) || raw.starts_with("assert ") || raw.starts_with("assert.") {
+            lexer = syntax.start(ext)
+            code_line(mut a, line, mut lexer)
+            signature = false
+        } else { inline_line(mut a, line, ext) }
+    }
+}

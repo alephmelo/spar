@@ -1,0 +1,115 @@
+/// A job owns its progress stream. Closing the stream cancels any in-flight
+/// command and prevents another container or provider request from starting.
+namespace spar
+
+priv fn check_cancelled(j: std.sync.Channel<str>) fails { Error } {
+    if j.is_closed() { fail stop("Cancelled") }
+}
+
+priv fn report(j: std.sync.Channel<str>, move text: str) fails { Error } {
+    if j.try_send(move text) is .Err(_) { fail stop("Cancelled") }
+}
+
+pub struct Output {
+    pub success: bool
+    pub timed_out: bool
+    pub stdout: str
+    pub stderr: str
+}
+
+pub fn Output.text(o: Output) -> str { "${o.stdout}${o.stderr}" }
+
+priv fn command(program: str, move args: Vec<str>, seconds: u64) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let env: Vec<str> = ["NO_COLOR=1"]
+    let keys: Vec<str> = ["PATH", "HOME", "USER", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"]
+    if program == "codex" {
+        keys.push("CODEX_HOME")
+    } else if program == "docker" {
+        for k in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"] {
+            keys.push(k.clone())
+        }
+    }
+    for k in keys {
+        if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") }
+    }
+    cmd.env = .Some(move env)
+    cmd
+}
+
+priv const CAPTURE_LIMIT: u64 = 128000
+priv const POLL_NS: u64 = 20_000_000
+
+// Read one pipe while the Blood host drains its sibling. Keep draining after
+// the capture limit so a noisy child cannot deadlock the other stream.
+priv fn read_pipe(mut child: std.sys.IoChild, stderr: bool, wait_ns: u64,
+    mut buffer: std.bytes.Bytes, mut captured: std.bytes.Bytes) -> bool fails { Error } {
+    buffer.clear()
+    let n = try {
+        if stderr { child.read_stderr_within(mut buffer, wait_ns)? }
+        else { child.read_stdout_within(mut buffer, wait_ns)? }
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return false,
+        e => fail io_problem("Cannot read child output", e),
+    }
+    let keep = std.num.min(n, CAPTURE_LIMIT - captured.len())
+    if keep > 0 { captured.push_bytes(buffer.view_of()[0..keep]) }
+    n == 0
+}
+
+priv fn run_process(cmd: std.sys.Command, input: [u8], job: std.sync.Channel<str>) -> Output needs { std.sys.Process } fails { Error } {
+    check_cancelled(job)?
+    let start = std.perf.now_ns()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch {
+        e => fail io_problem("Cannot start ${cmd.program}", e)
+    }
+    // abort also terminates descendants retaining a pipe after the leader exits.
+    defer std.sys.IoChild.abort(move child)
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let buffer = std.bytes.Bytes.new()
+    let sent: u64 = 0
+    let stdin_open = true
+    let out_done = false
+    let err_done = false
+    let status: Option<std.sys.Exit> = .None
+    let deadline = start + cmd.timeout_ns
+    while std.perf.now_ns() < deadline {
+        check_cancelled(job)?
+        if stdin_open && sent < input.len() {
+            let wrote = child.write_some(input[sent..input.len()]) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0,
+                std.sys.IoError { kind: .BrokenPipe, .. } => input.len() - sent,
+                e => fail io_problem("Cannot send child input", e),
+            }
+            sent += wrote
+        }
+        if stdin_open && sent == input.len() { child.close_stdin(); stdin_open = false }
+        let wait: u64 = if status.is_some() { 0 } else { POLL_NS }
+        let before = out.len() + err.len()
+        if !out_done { out_done = read_pipe(mut child, false, wait, mut buffer, mut out)? }
+        if !err_done { err_done = read_pipe(mut child, true, if out_done { wait } else { 0 }, mut buffer, mut err)? }
+        if status.is_some() && (out_done && err_done || out.len() + err.len() == before) { break }
+        status = child.wait_within(if out_done && err_done { POLL_NS } else { 0 }) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => break,
+            e => fail io_problem("Cannot wait for ${cmd.program}", e),
+        }
+        if status.is_some() && out_done && err_done { break }
+    }
+    check_cancelled(job)?
+    Output {
+        success: status == .Some(.Code(0)), timed_out: status.is_none(),
+        stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()),
+    }
+}
+
+priv fn invoke(program: str, move args: Vec<str>, seconds: u64, job: std.sync.Channel<str>) -> Output needs {
+    std.sys.Process, std.sys.Env
+} fails { Error } {
+    let cmd = command(program, move args, seconds)
+    let result = run_process(cmd, b"", job)?
+    if result.timed_out { fail problem("$program timed out") }
+    result
+}

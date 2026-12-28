@@ -1,0 +1,108 @@
+namespace spar
+
+@derive(std.Json)
+priv struct Request {
+    profile: Profile
+    objective: Objective
+    previous_validation_failure: Option<str>
+}
+
+priv fn check_codex(job: std.sync.Channel<str>) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let help = invoke("codex", ["exec", "--help"], 10, job) catch {
+        _ => { check_cancelled(job)?; fail stop("Install the Codex CLI and run `codex login`") }
+    }
+    if !help.success { fail stop("Codex CLI is unavailable") }
+    let text = help.text()
+    for flag in ["--ignore-user-config", "--skip-git-repo-check", "--sandbox", "--ephemeral", "--json",
+                 "--output-schema", "--output-last-message", "--model", "--config"] {
+        if !text.contains(flag) { fail stop("Update Codex CLI. Missing $flag") }
+    }
+    let login = invoke("codex", ["login", "status"], 10, job)?
+    if !login.success { fail stop("Run `codex login` with your ChatGPT account") }
+    let auth = std.text.lower(login.text())
+    if !auth.contains("chatgpt") || auth.contains("api key") {
+        fail stop("Spar requires ChatGPT authentication. Choose ChatGPT with `codex login` before generating.")
+    }
+}
+
+// Inspect only explicit failure events, never agent messages or command output.
+// This text stays local. Only the normalized category can reach the learner.
+priv fn failure_message(line: str) -> Option<str> {
+    let .Ok(event) = try std.json.Value.parse(line) else { return .None }
+    let .Some(kind) = event.get_view("type") else { return .None }
+    match kind.as_str() ?? "" {
+        "error" => {
+            let .Some(message) = event.get_view("message") else { return .None }
+            message.as_str()
+        }
+        "turn.failed" => {
+            let .Some(error) = event.get_view("error") else { return .None }
+            let .Some(message) = error.get_view("message") else { return .None }
+            message.as_str()
+        }
+        _ => .None
+    }
+}
+
+priv fn generation_failure(output: Output) -> Error {
+    let messages = output.stderr.clone()
+    for line in output.stdout.lines() {
+        if failure_message(line) is .Some(message) { messages.push("\n$message") }
+    }
+    let s = std.text.lower(messages)
+    if has_any(s, ["invalid_json_schema", "invalid schema for response_format"]) {
+        return stop("Codex rejected Spar’s exercise schema (invalid_json_schema). Update Spar.")
+    }
+    if has_any(s, ["usage_limit", "usage limit", "rate_limit", "rate limit", "quota"]) {
+        return stop("Codex allowance is unavailable. Use a cached rep or try again later.")
+    }
+    if has_any(s, ["unauthorized", "authentication", "token_expired", "refresh_token", "401"]) {
+        return stop("Codex authentication failed. Run `codex login` with your ChatGPT account.")
+    }
+    if has_any(s, ["model_not_found", "model is not supported", "unsupported model", "does not exist or you do not have access"]) {
+        return stop("The requested Codex model is unavailable for this account. Choose an available model with `spar config`.")
+    }
+    if has_any(s, ["reasoning_effort", "reasoning effort"]) {
+        return stop("Codex rejected the reasoning effort. Choose a supported level with `spar config --effort LEVEL` or use `--effort default`.")
+    }
+    if output.timed_out || has_any(s, ["connection", "network", "dns", "timed out", "stream disconnected", "502", "503", "504"]) {
+        return problem("Codex could not reach its service or the connection was interrupted. Check your connection and retry.")
+    }
+    if has_any(s, ["invalid_request_error", "400 bad request"]) {
+        return stop("Codex rejected the generation request (invalid_request_error). Check `spar config` and update the CLI.")
+    }
+    problem("Codex generation failed unexpectedly. Cached reps remain available. Retry or update the Codex CLI.")
+}
+
+priv fn generate(p: Profile, goal: Objective, settings: Settings, rejection: Option<str>, job: std.sync.Channel<str>) -> Rep needs {
+    std.sys.Process, std.sys.Fs, std.sys.Env
+} fails { Error } {
+    check_codex(job)?
+    let dir = std.r#test.TempDir.with_prefix("spar-codex") catch { e => fail io_problem("Cannot create generation workspace", e) }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let schema = std.path.join(dir.path(), "rep.schema.json")
+    let output = std.path.join(dir.path(), "rep.json")
+    let contract = generation_schema(goal)?
+    std.sys.write_text(schema, contract) catch { e => fail io_problem("Cannot write generation schema", e) }
+    let request = Request { profile: p.clone(), objective: goal.clone(), previous_validation_failure: rejection.clone() }
+    let prompt = "$PROMPT\nREQUEST DATA:\n${std.json.encode(request)}"
+    let args: Vec<str> = [
+        "exec", "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--json",
+        "--output-schema", move schema, "--output-last-message", output.clone(),
+    ]
+    if settings.model is .Some(model) { args.push("--model"); args.push(model.clone()) }
+    if settings.effort is .Some(effort) {
+        args.push("--config")
+        args.push("model_reasoning_effort=\"$effort\"")
+    }
+    args.push("-")
+    let cmd = command("codex", move args, 180)
+    cmd.cwd = dir.path()
+    let result = run_process(cmd, prompt, job)?
+    if !result.success { fail generation_failure(result) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(output, 64000) catch {
+        _ => fail problem("Codex produced no readable exercise within the 64 KB limit")
+    }
+    let response = bytes.to_str() catch { _ => fail problem("Codex produced invalid UTF-8") }
+    convert_candidate(response, p, goal)?
+}

@@ -1,0 +1,175 @@
+/// Each operation belongs to one category. Interests supply the scenario.
+namespace spar
+
+@derive(std.Json)
+pub struct Topic {
+    pub id: str
+    pub category: str
+    pub description: str
+    pub skills: Vec<str>
+    pub min_minutes: u64
+}
+
+priv fn topic(move id: str, move category: str, minutes: u64, move supported: Vec<str>, move description: str) -> Topic {
+    Topic { id: move id, category: move category, min_minutes: minutes, skills: move supported, description: move description }
+}
+
+priv fn catalog() -> Vec<Topic> {
+    [
+        topic("partitioning", "arrays", 1, ["boundaries", "collections"],
+            "Partition a sequence into fixed-size pieces, retaining the final remainder. This is the batching subtopic."),
+        topic("sliding-window", "arrays", 5, ["boundaries", "collections"],
+            "Compute a statistic over fixed-size contiguous windows, including the first and last valid window."),
+        topic("prefix-sums", "arrays", 5, ["boundaries", "transformations"],
+            "Build cumulative totals or answer a small range-sum query with explicit endpoints."),
+        topic("two-pointers", "arrays", 5, ["boundaries", "collections"],
+            "Scan a sequence from two positions for one pairing or compaction rule; specify ordering and duplicates."),
+        topic("text-normalization", "strings", 1, ["transformations", "error-handling"],
+            "Normalize text with one precise casing, whitespace or separator policy; define the character domain."),
+        topic("token-parsing", "strings", 1, ["boundaries", "transformations", "error-handling"],
+            "Parse a short delimited token sequence with explicit empty-token and malformed-token behavior."),
+        topic("run-length-encoding", "strings", 1, ["boundaries", "transformations"],
+            "Encode or decode consecutive runs of characters; handle the final run and empty text."),
+        topic("frequency-counting", "maps-and-sets", 1, ["collections", "transformations"],
+            "Count occurrences and return a specified deterministic representation."),
+        topic("grouping", "maps-and-sets", 1, ["collections", "transformations"],
+            "Group records by a key while preserving required order; no chunk-size or capacity rule."),
+        topic("stable-deduplication", "maps-and-sets", 1, ["collections", "boundaries"],
+            "Remove duplicate keys with a precise first/last-wins policy and stable output order."),
+        topic("lookup-join", "maps-and-sets", 1, ["collections", "transformations", "error-handling"],
+            "Join two small collections by key with an explicit policy for missing or duplicate matches."),
+        topic("binary-search", "searching-and-sorting", 5, ["boundaries", "collections"],
+            "Find an index or insertion position in sorted values; specify absent targets and duplicate behavior."),
+        topic("stable-ranking", "searching-and-sorting", 1, ["collections", "transformations"],
+            "Rank a small collection by a primary key and explicit tie rule, optionally selecting the top k."),
+        topic("sorted-merge", "searching-and-sorting", 5, ["boundaries", "collections", "transformations"],
+            "Merge two sorted sequences, preserving duplicates and handling an exhausted side."),
+        topic("delimiter-matching", "stacks-and-queues", 1, ["collections", "error-handling"],
+            "Check nesting of a small set of delimiters, including mismatched and unmatched closers."),
+        topic("undo-operations", "stacks-and-queues", 1, ["collections", "transformations", "error-handling"],
+            "Apply a sequence of edits and undo operations with a clear empty-stack policy."),
+        topic("queue-simulation", "stacks-and-queues", 1, ["boundaries", "collections", "error-handling"],
+            "Simulate enqueue/dequeue operations with explicit empty-queue behavior; no batching or capacity threshold."),
+        topic("tree-leaves", "trees", 5, ["collections", "transformations"],
+            "Collect leaves in a tiny nested JSON tree in a specified traversal order; provide the traversal skeleton."),
+        topic("tree-depth", "trees", 5, ["boundaries", "collections"],
+            "Compute depth in a tiny nested JSON tree with explicit root/empty conventions and a traversal skeleton."),
+        topic("graph-reachability", "graphs", 5, ["collections", "error-handling"],
+            "Traverse a tiny adjacency map from a start node with visited tracking; supply the traversal skeleton and missing-node policy."),
+        topic("cycle-detection", "graphs", 10, ["collections", "error-handling"],
+            "Detect a directed cycle in a tiny dependency graph; supply traversal scaffolding so one decision remains."),
+        topic("rolling-recurrence", "dynamic-programming", 5, ["boundaries", "transformations"],
+            "Complete a short recurrence over a sequence, with explicit base cases and an iteration skeleton."),
+        topic("grid-paths", "dynamic-programming", 10, ["boundaries", "collections"],
+            "Complete one transition in a small grid-path calculation with provided table scaffolding."),
+        topic("minimum-cost", "dynamic-programming", 10, ["boundaries", "collections"],
+            "Complete one transition for minimum cost along a short sequence with explicit base cases and scaffolding."),
+        topic("digit-operations", "numbers-and-bits", 1, ["boundaries", "transformations"],
+            "Extract or transform integer digits with explicit zero and sign behavior."),
+        topic("integer-division", "numbers-and-bits", 1, ["boundaries", "error-handling"],
+            "Implement a quotient/remainder or divisibility rule with explicit zero/sign semantics; no batching or capacity calculation."),
+        topic("bit-flags", "numbers-and-bits", 1, ["boundaries", "transformations", "error-handling"],
+            "Read, set or clear a small integer bit mask with a stated valid range and unknown-bit policy."),
+        topic("state-transitions", "application-logic", 1, ["collections", "error-handling"],
+            "Apply explicit state transitions to a short event list, including invalid-transition behavior."),
+        topic("configuration-fallback", "application-logic", 1, ["transformations", "error-handling"],
+            "Resolve configuration precedence while distinguishing absent values from present false, zero or empty values."),
+        topic("record-validation", "application-logic", 1, ["boundaries", "error-handling"],
+            "Validate one record against a compact field contract; no byte-limit, batch-size or capacity problem."),
+        topic("interval-overlap", "application-logic", 1, ["boundaries", "collections"],
+            "Determine overlap or membership for explicitly open/closed intervals, including empty intervals."),
+        topic("retry-policy", "application-logic", 1, ["boundaries", "error-handling"],
+            "Apply a bounded retry or delay policy using only supplied attempt/error values; no clocks or network."),
+        topic("cache-expiry", "application-logic", 1, ["boundaries", "error-handling"],
+            "Decide freshness from supplied timestamps and TTL with explicit expiry/zero-duration behavior."),
+    ]
+}
+
+// Some stored reps predate the catalog. Only infer unambiguous old shapes.
+priv fn previous_topic(r: Rep) -> str {
+    if r.topic is .Some(id) { return id.clone() }
+    if r.design is .Some(d) {
+        match d.shape {
+            "chunking" => return "partitioning"
+            "intervals" => return "interval-overlap"
+            "validation" => return "record-validation"
+            "retry-limits" => return "retry-policy"
+            "grouping" => return "grouping"
+            "stable-deduplication" => return "stable-deduplication"
+            "top-selection" => return "stable-ranking"
+            "fallback" => return "configuration-fallback"
+            _ => {}
+        }
+    }
+    let family = std.text.lower(r.family)
+    if family.contains("batch") || family.contains("chunk") { return "partitioning" }
+    if family.contains("cache") || family.contains("freshness") { return "cache-expiry" }
+    if family.contains("overlap") || family.contains("interval") { return "interval-overlap" }
+    if family.contains("record") && family.contains("limit") { return "record-validation" }
+    ""
+}
+
+priv fn categories(pool: Vec<Topic>) -> Vec<str> {
+    let names: Vec<str> = []
+    for t in pool {
+        if !names.contains(t.category) { names.push(t.category.clone()) }
+    }
+    names
+}
+
+@derive(Copy)
+priv struct Ranked { index: u64, score: f64 }
+
+// An exponential race samples with weight 1/(1+penalty). Rank categories
+// before individual topics so larger categories get no extra weight.
+priv fn rank(mut rng: std.rand.Rng, previous: Vec<str>, name: str) -> f64 {
+    let penalty: u64 = 0
+    for i in 0..std.num.min(previous.len(), 12) {
+        if previous[i] == name { penalty += 12 - i }
+    }
+    -std.f64.ln(1.0 - rng.unit()) * (1 + penalty).to_f64()
+}
+
+priv fn shortlist(skill: str, minutes: u64, level: Difficulty, recent: Vec<Rep>, mut rng: std.rand.Rng) -> Vec<Topic> {
+    let all = catalog()
+    let previous = recent.map { r => previous_topic(r) }
+    let groups: Vec<str> = []
+    for id in previous {
+        let name = ""
+        for t in all {
+            if t.id == id { name = t.category.clone(); break }
+        }
+        groups.push(move name)
+    }
+    // Foundations use the flat, direct operations. Later stages also allow
+    // scaffolded traversals and algorithms when the time budget permits.
+    let budget: u64 = if level == .Easy { 1 } else { minutes }
+    let eligible = all.filter { t =>
+        t.min_minutes <= budget && (skill == "testing" || t.skills.contains(skill))
+    }
+    let cooled = eligible.filter { t =>
+        previous.get_cloned(0) != .Some(t.id.clone()) && previous.get_cloned(1) != .Some(t.id.clone())
+    }
+    let pool = if categories(cooled).len() >= 3 { move cooled } else { move eligible }
+    let choices = categories(pool)
+    let top: Vec<Ranked> = []
+    for i in 0..choices.len() {
+        if choices.len() > 3 && !groups.is_empty() && choices[i] == groups[0] { continue }
+        let score = rank(mut rng, groups, choices[i])
+        top.insert_top_k(Ranked { index: i, score }, 3) { a, b => a.score < b.score }
+    }
+    let out: Vec<Topic> = []
+    for group in top {
+        let best: Option<Ranked> = .None
+        for i in 0..pool.len() {
+            if pool[i].category != choices[group.index] { continue }
+            let score = rank(mut rng, previous, pool[i].id)
+            if best is .Some(current) {
+                if current.score <= score { continue }
+            }
+            best = .Some(Ranked { index: i, score })
+        }
+        if best is .Some(winner) { out.push(pool[winner.index].clone()) }
+    }
+    out
+}

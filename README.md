@@ -2,33 +2,38 @@
 
 **Your agent sets the challenge. You write the code.**
 
-A local-first coding practice TUI in Rust. Short reps, deliberate repetition, a built-in editor, and your existing Codex CLI login. Python and TypeScript are the initial practice languages.
+Spar is a local-first coding practice app for the terminal, written in [Blood](https://github.com/anomalyco/blood). Practise Python or TypeScript in short sessions with a built-in editor and your existing Codex CLI login.
 
-Spar is a working name. Package and trademark availability have not been checked; Cargo publishing is disabled.
+Spar is a working name. Package and trademark availability have not been checked.
 
 ## Try it
 
+Build from source with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and Clang 16 or newer. The project pins the compiler in [package.blood](package.blood) and the first-party packages in [package.lock](package.lock).
+
 ```sh
-cargo run -- demo
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+export PATH="$HOME/.blood/bin:$PATH"
+blood pkg fetch
+blood --frozen build --release -o ./spar
+./spar demo
 # or preview Python
-cargo run -- demo --language python
+./spar demo --language python
 ```
 
-The preview opens a bundled rep in a temporary profile, without authentication or a model call. It does not claim that the exercise has been execution-validated. Editing works immediately; running checks requires the prepared container runtime. Preview history is discarded on exit.
+The preview opens a bundled rep in a temporary profile. You can edit and use hints immediately without signing in or calling a model. Running checks requires the prepared container runtime. Preview history is discarded on exit.
 
-For regular practice:
+For regular practice, run the following from the build directory.
 
 ```sh
-cargo build --release --locked
-./target/release/spar init
-./target/release/spar setup   # starts Apple container and prepares both runners
-./target/release/spar doctor
-./target/release/spar
+./spar init
+./spar setup
+./spar doctor
+./spar
 ```
 
-On Apple silicon with macOS 26 or later, install the runtime with `brew install container`. `spar setup` starts its service, installs the recommended Linux kernel, downloads the Python/Node images, and checks both runners. Install Codex CLI and run `codex login` with a ChatGPT account for generation. `spar doctor` checks the CLI capabilities, authentication mode, and images. There is no API-key billing mode in this version.
+On Apple silicon with macOS 26 or later, install Apple container with `brew install container`. On Linux, install and start Docker. `spar setup` prepares the Python and Node images and runs an isolated check in each. On macOS it also starts the container service and enables installation of its Linux kernel. For generation, install Codex CLI and use `codex login` with a ChatGPT account. `spar doctor` checks capabilities, login mode, and cached images without generating an exercise.
 
-Spar itself is a single executable: the UI, SQLite library, prompts, schemas, runner templates, and example reps are compiled into it. Rust is only required to build from source. **Codex CLI and Apple container remain external runtime requirements** for generation and execution respectively on macOS. Host Python, Node, npm, and exercise-specific installs are unnecessary.
+The compiled executable includes the terminal UI, SQLite implementation, prompt, schema, examples, and exercise harnesses. You can move it to a directory on your `PATH` and use the shorter `spar` commands below. The compiler is only needed to build from source. Python and Node run inside the exercise containers. **Existing users can keep their data directory and launch the new binary directly.** Spar reads the existing `spar.sqlite3`, including profiles, queued reps, drafts, settings, and history.
 
 ## Your practice
 
@@ -81,7 +86,7 @@ All reps use a small synchronous `solve(value)` interface with JSON-compatible a
 | Esc | Close reference/history details and save, or cancel a background operation |
 | Ctrl+S / Ctrl+Q | Save / save and quit |
 
-Both editors are visible and keep independent cursors and undo histories. Long lines wrap visually without changing the source. Test reps focus the Tests editor automatically and show a read-only implementation. Hints appear at the top of the brief without moving editor focus. The editor supports undo/redo, mouse and keyboard selection, line numbers, bracketed paste, literal search, and a white block cursor. Selected text uses black on light gray. Each file shows its save state and cursor position. Edits autosave every five seconds; an unsaved indicator stays visible until the save succeeds. Files are bounded to 32 KB, including typing and paste. Ctrl+Q saves and quits; Ctrl+C copies the selection. System clipboard support requires a desktop clipboard; terminal paste remains available in remote sessions. Syntax definitions are embedded, so highlighting works offline with no language server or additional installation. Tests use a frozen snapshot while running. Active practice time pauses during background work and after 60 seconds without input; time in an external editor is excluded. It is an estimate, not a countdown.
+Both editors are visible and keep independent cursors and undo histories. Long lines wrap visually without changing the source. Test reps focus the Tests editor automatically and show a read-only implementation. Hints appear at the top of the brief without moving editor focus. The editor supports undo/redo, mouse and keyboard selection, line numbers, bracketed paste, literal search, and a white block cursor. Selected text uses black on light gray. Each file shows its save state and cursor position. Edits autosave every five seconds; an unsaved indicator stays visible until the save succeeds. Files are bounded to 32 KB, including typing and paste. Ctrl+Q saves and quits; Ctrl+C copies the selection. Clipboard shortcuts use `pbcopy` and `pbpaste` on macOS, `wl-clipboard` on Wayland, or `xclip` on X11. Terminal paste also works over SSH. Syntax definitions are embedded, so highlighting works offline with no language server or additional installation. Tests use a frozen snapshot while running. Active practice time pauses during background work and after 60 seconds without input; time in an external editor is excluded. It is an estimate, not a countdown.
 
 The runner captures `print`, `console.log`, `console.error`, stderr, and exception details per check. Normal captured output shares an 8,192-character budget per execution; excess is marked as truncated. Terminal escape sequences are removed before rendering. Output from extra reference/mutant grading runs is not attached to the learner’s result. Syntax/import failures are shown with the runtime diagnostic instead of a generic failure message. Logs remain in memory for the current session and are not sent to the AI provider.
 
@@ -97,6 +102,20 @@ spar prepare --offline --count 3  # validate bundled Build, Debug, Test examples
 Preparation makes at most two generation attempts per requested rep. Authentication, allowance, unsupported-model, and rejected-schema errors stop immediately with a specific message. Generation requests use a complete output schema, while the local package reader separately supports older cached formats. The offline examples are three five-minute variations of the same cache scenario, in each language; they demonstrate the loop rather than a broad curriculum. Already cached reps and test runs do not call a model. A missing provider or exhausted allowance leaves the existing queue and drafts intact. An empty queue with unavailable generation shows an actionable error and retry control.
 
 The scheduler chooses the skill and mode before requesting generation. It revisits assisted skills, reduces recent repetition, and schedules test writing after a gap. The model receives proficiency, interests, duration, the selected objective, recent exercise-family names, and recent too-large/unclear/broken feedback. Replacements influence presentation without counting as skill failures. Five-minute sessions and recent too-large feedback select a compact reading budget. It does not invent a numerical mastery score.
+
+### Difficulty and progress
+
+`spar path` shows three stages. Foundations uses Easy exercises, Patterns uses Medium, and Challenges uses Hard. Each stage requires six distinct exercises passed independently across at least three topics and two modes. A revisit of the same exercise counts once. Hints, viewed solutions, replacements, and older or bundled exercises without a difficulty rating stay in history without advancing a stage.
+
+By default, new exercises follow the first incomplete stage. After all three stages, the recommendation remains Hard. You can override the difficulty for one session or preparation batch. Cached exercises and drafts keep their original rating.
+
+```sh
+spar --difficulty medium
+spar prepare --difficulty hard --count 2
+spar --difficulty path
+```
+
+Easy exercises draw from the catalog's one-minute operations even in longer sessions. Medium and Hard use the full set that fits the session length. The prompt adjusts the number of interacting rules and the amount of scaffolding while preserving the time budget.
 
 ### Typed generation contract
 
@@ -119,11 +138,11 @@ For each generation, Spar filters by the scheduled skill and session length, the
 
 The model chooses exactly one shortlisted ID. The request's response schema limits the enum to those IDs, and local conversion checks membership again. The ID has one fixed category, so inconsistent category/subcategory pairs cannot be returned. Accepted packages store that selection for future scheduling. Older design metadata and family names provide conservative hints. Interests supply the scenario around the operation; “backend” no longer preferentially selects a small scenario pool. Batching is explicitly confined to partitioning. Five-minute tree/graph/recurrence reps require scaffolding; larger topics require ten-minute sessions. After two reps in the same Build/Debug mode, generation switches mode; due Test reps keep priority.
 
-The provider response uses a dedicated `GeneratedRep` Rust type and JSON Schema, separate from the stored package format. Every object rejects unknown fields and requires its declared fields. Bounded text/source/JSON-string types validate again during deserialization; requirement IDs are `R1`–`R6`, input/output JSON kinds are enums, and hints have named `concept`, `strategy`, and `solution` stages.
+The provider response uses a dedicated `GeneratedRep` Blood type and JSON Schema, separate from the stored package format. Every object rejects unknown fields and requires its declared fields. Local conversion checks text, source, and example bounds again. The schema limits requirement IDs to `R1`–`R6` and lists the permitted input and output JSON kinds. Hints have named `concept`, `strategy`, and `solution` stages.
 
 Briefs have separate summary, input, output and constraint fields. Constraints describe guaranteed input bounds/types; rejection rules and edge-case outcomes belong in requirements. Spar supplies headings and task instructions. Examples are rendered once and their executable assertions are derived by the app. Each generated check has a required, unique behavior name, and the prompt asks for one focused scenario per check. Names are shown before hints, so they must describe specified behavior without revealing a fix. The response cannot override the scheduled language, skill, mode or duration. Admission also checks example JSON kinds, duplicate inputs, consecutive requirement IDs, reference mappings, recent family reuse and reading limits (220 words for compact presentation, otherwise 360, including check names; example JSON and app-supplied instructions excluded). Python example comparison distinguishes booleans from numbers, including nested values.
 
-If the first package fails validation, the bounded retry receives the rejection reason and the same shortlist. New provenance includes `generation-v5`; accepted responses are converted to the existing format-v2 package, so cached v1/v2 reps and current attempts remain readable and keep their original requirements. See [the generation review](docs/generation-review.md) for the findings that drove this contract. Structural validation cannot prove that the code implements its declared topic or that a reference solution is correct; execution and the broken-rep action remain necessary.
+If the first package fails validation, the bounded retry receives the rejection reason and the same shortlist. New provenance includes `generation-v6` with the difficulty-aware prompt, and accepted responses are converted to the existing format-v2 package, so cached v1/v2 reps and current attempts remain readable and keep their original requirements. See [the generation review](docs/generation-review.md) for the findings that drove this contract. Structural validation cannot prove that the code implements its declared topic or that a reference solution is correct; execution and the broken-rep action remain necessary.
 
 ## Data and execution
 
@@ -144,7 +163,7 @@ Effort accepts `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `u
 
 ### Storage and isolation
 
-Data lives in the platform's local application-data directory (`~/Library/Application Support/dev.spar.spar` on macOS). `spar doctor` prints the exact location. Override it with `--data-dir PATH` or `SPAR_HOME`. SQLite stores profiles, versioned packages, generation provenance, attempts, assistance and outcomes. External-editor files are placed under `workspaces/<attempt-id>`; references and unrevealed hints stay in SQLite.
+Data lives in `~/Library/Application Support/dev.spar.spar` on macOS or `$XDG_DATA_HOME/spar` on Linux, defaulting to `~/.local/share/spar`. `spar doctor` prints the exact location. Override it with `--data-dir PATH` or `SPAR_HOME`. SQLite stores profiles, versioned packages, generation provenance, attempts, assistance and outcomes. External-editor files are placed under `workspaces/<attempt-id>`; references and unrevealed hints stay in SQLite.
 
 Generation uses `codex login status` and schema-constrained `codex exec`, with saved CLI authentication, `--ignore-user-config`, a read-only sandbox, an ephemeral run, and an app-owned temporary working directory. Spar never reads or copies OAuth tokens. Its child environment allowlist excludes API-key and provider-endpoint overrides. Raw Codex output is kept out of the UI. Generation is remote processing and consumes normal Codex allowance. No learner code or unrelated repository content is intentionally sent; optional AI review is not implemented.
 
@@ -158,19 +177,29 @@ These checks catch common broken exercises; a generated reference passing genera
 
 ## Development
 
+Start with `blood pkg fetch` on a clean checkout. Rebuild the executable before running the terminal workflows. Set `SPAR_TEST_BINARY` to use a different build.
+
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --locked
-# Prepare Apple container on macOS (Docker on Linux):
-cargo run -- setup
-cargo test --locked -- --ignored
+blood --frozen check
+blood --frozen lint --dead
+blood --frozen build --dev -o ./spar
+blood --frozen test --skip-tag container
+
+# Prepare Apple container on macOS or Docker on Linux.
+./spar setup
+BLOOD_NO_VERDICT_CACHE=1 blood --frozen test --tag container --show-output
 ```
 
-Normal tests cover package bounds, scheduling, profile separation, resume, assistance, defect handling, process cancellation, isolation arguments, admission policy and TUI rendering. The ignored container tests run all six bundled packages, including reference, starter, regression, and mutation checks, and verify actual OS isolation and cancellation. Regular CI runs those tests with Docker on Linux. The manual Apple container workflow targets a self-hosted Apple silicon Mac with virtualization support; standard hosted macOS runners do not provide the required environment. A distribution workflow builds native macOS ARM64 and static Linux x86-64 executables as downloadable workflow artifacts; it does not publish releases.
+The first suite includes real CLI and terminal sessions, resizes, editing, restart and persistence, generation validation, and scheduling. The container suite exercises all six bundled reps, actual isolation and cancellation, and a complete failed-check, repair, pass, and revisit workflow. A local Codex fixture tests the generation command, retries, settings, allowance errors, and admission without consuming Codex allowance.
 
-The editor uses EdTUI for rendering and cursor navigation, with cached Syntect highlighting and bundled Python/TypeScript grammars from two-face. Editing is modeless; no Vim commands are required.
+CI uses [Anomaly's setup action](https://github.com/anomalyco/blood/tree/v0.0.26/.github/actions/setup-blood) and Docker on Ubuntu. The manual Apple workflow runs on a self-hosted Apple silicon Mac with virtualization. The distribution workflow builds a native macOS ARM64 executable and a static Linux x86-64 musl executable. Each archive contains the executable and dependency notices. A SHA-256 checksum accompanies each archive.
 
-The modules are `model` (stored package contract), `generation` (strict provider response), `config`, `scheduler`, `store`, `provider`, `runner`, `service`, and `tui`. `Provider` and `Runner` are the extension seams. Language-specific file conventions, images and harnesses stay in the language adapter. No repository scanning, autocomplete, accounts, sync, telemetry, leaderboards, or marketplace.
+### How the package fits together
 
-Implementation references: [Ratatui](https://docs.rs/ratatui/0.30.2/ratatui/), [EdTUI](https://docs.rs/edtui/0.11.7/edtui/), [Syntect](https://docs.rs/syntect/5.3.0/syntect/), [two-face](https://docs.rs/two-face/0.5.2/two_face/), [Codex non-interactive execution](https://developers.openai.com/codex/noninteractive), [CLI flags](https://developers.openai.com/codex/cli/reference), [Codex authentication](https://developers.openai.com/codex/auth), [Apple container](https://github.com/apple/container).
+- [main](src/main.blood) and [cli](src/cli.blood) handle commands and onboarding. [service](src/service.blood) runs cancellable preparation and grading jobs.
+- [store](src/store.blood) uses Blood's `bsqlite` package. [session](src/session.blood), [scheduler](src/scheduler.blood), [path](src/path.blood), and [topics](src/topics.blood) choose and track practice.
+- [contract](src/contract.blood) and [generation](src/generation.blood) define the provider format. [model](src/model.blood) defines the stored format. [provider](src/provider.blood) calls the Codex CLI.
+- [terminal](src/terminal.blood), [draw](src/draw.blood), [editor](src/editor.blood), and [brief](src/brief.blood) use Blood's `terminal`, `ui.tokens`, `ui.doc`, and `syntax` packages. [Workflow tests](src/workflow_tests.blood) drive the binary with the test-only `pty` and `vt` packages.
+- [runner](src/runner.blood) controls the container process. [grading](src/grading.blood) defines admission and assessment. [harness](src/harness.blood) embeds the Python and TypeScript scripts that run inside the selected container. [bundled](src/bundled.blood) supplies the six offline exercises.
+
+See the [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.26/skills/blood/SKILL.md), [Codex non-interactive execution](https://developers.openai.com/codex/noninteractive), [CLI flags](https://developers.openai.com/codex/cli/reference), [Codex authentication](https://developers.openai.com/codex/auth), and [Apple container](https://github.com/apple/container).

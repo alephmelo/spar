@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+
 jobs:
   build:
     strategy:
@@ -10,19 +11,35 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - id: blood
+        uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - run: tar -czf spar-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release spar
+        run: sudo apt-get update && sudo apt-get install -y musl-dev gcc lld file
+      - name: Build and verify the release binary
+        run: |
+          blood pkg fetch
+          git diff --exit-code -- package.blood package.lock
+          blood --frozen build --release --target ${{ matrix.target }} -o ./spar
+          ./spar --version
+          ./spar topics > /dev/null
+          toolchain="$HOME/.blood/toolchains/v${{ steps.blood.outputs.version }}"
+          mkdir -p notices/blood
+          cp "$toolchain"/{LICENSE,UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md} notices/blood/
+          if [ "$RUNNER_OS" = Linux ]; then
+            file ./spar | grep -E 'static(ally linked|-pie linked)'
+            cp /usr/share/doc/musl-dev/copyright notices/musl.txt
+          fi
+          COPYFILE_DISABLE=1 tar --format=ustar -czf spar-${{ matrix.target }}.tar.gz spar notices
+          shasum -a 256 spar-${{ matrix.target }}.tar.gz > spar-${{ matrix.target }}.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: spar-${{ matrix.target }}
-          path: spar-${{ matrix.target }}.tar.gz
+          path: |
+            spar-${{ matrix.target }}.tar.gz
+            spar-${{ matrix.target }}.sha256

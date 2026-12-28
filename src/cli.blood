@@ -1,0 +1,273 @@
+namespace spar
+
+@derive(cli.Command)
+@cli.Command(name: "spar", about: "Your agent sets the challenge. You write the code.", version: "0.1.0")
+pub struct Options {
+    @cli.Command(help: "Local data directory (or SPAR_HOME)", value_name: "PATH")
+    pub data_dir: Option<std.path.OsPath>
+    @cli.Command(help: "New exercises only. Choose path, easy, medium or hard.", default: "path")
+    pub difficulty: str
+    pub action: Action
+}
+
+@derive(cli.Command)
+pub struct Onboarding {
+    @cli.Command(help: "Profile name")
+    pub name: Option<str>
+    @cli.Command(help: "python or typescript")
+    pub language: Option<str>
+    @cli.Command(help: "Experience with your practice language")
+    pub experience: Option<str>
+    @cli.Command(help: "Comma-separated interests", delimiter: ",")
+    pub focus: Vec<str>
+    @cli.Command(help: "Session duration, 1–15 minutes")
+    pub minutes: Option<u64>
+}
+
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(root: true, help: "Resume a draft or start a practice session.")
+    Practice
+    @cli.Command(help: "List the practice categories and topics.")
+    Topics
+    @cli.Command(help: "Create or update a practice profile.")
+    Init(Onboarding)
+    @cli.Command(help: "List profiles or switch the active profile.")
+    Profiles { @cli.Command(positional: true) name: Option<str> }
+    @cli.Command(help: "Prepare up to five validated reps. Online generation uses Codex allowance.")
+    Prepare {
+        @cli.Command(help: "Number of reps to add", default: "1") count: u64
+        @cli.Command(help: "Validate bundled examples without an AI call") offline: bool
+    }
+    @cli.Command(help: "Prepare the Python and TypeScript container runners.")
+    Setup
+    @cli.Command(help: "Check Codex authentication and isolated runtimes.")
+    Doctor
+    @cli.Command(help: "Show or save generation settings across profiles.")
+    Config {
+        @cli.Command(help: "Codex model ID or default") model: Option<str>
+        @cli.Command(help: "Reasoning effort or default") effort: Option<str>
+    }
+    @cli.Command(help: "Show recent practice and attempt IDs.")
+    History
+    @cli.Command(help: "Show progress and the recommended difficulty.")
+    Path
+    @cli.Command(help: "Retry a completed rep from this profile without a model call.")
+    Revisit { @cli.Command(positional: true) attempt_id: Option<str> }
+    @cli.Command(help: "Preview the editor with a bundled exercise and temporary history.")
+    Demo { @cli.Command(help: "python or typescript", default: "typescript") language: str }
+}
+
+priv fn print_text(s: str) needs { std.sys.Stdio } fails { Error } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(s) catch { e => fail io_problem("Cannot write output", e) }
+}
+
+priv fn parse_language(s: str) -> Language fails { Error } {
+    match std.text.lower(s) {
+        "py" | "python" => .Python
+        "ts" | "typescript" => .Typescript
+        _ => fail stop("Choose python or typescript")
+    }
+}
+
+priv fn parse_difficulty(s: str) -> Option<Difficulty> fails { Error } {
+    match s {
+        "path" => .None
+        "easy" => .Some(.Easy)
+        "medium" => .Some(.Medium)
+        "hard" => .Some(.Hard)
+        _ => fail stop("Choose path, easy, medium or hard")
+    }
+}
+
+priv fn ask(label: str, fallback: str) -> str needs { std.sys.Stdio } fails { Error } {
+    print_text("$label [$fallback]: ")?
+    let line = std.bytes.Bytes.new()
+    while line.len() <= 4096 {
+        let n = std.sys.Stdio.read_in_max(mut line, 1) catch { e => fail io_problem("Cannot read input", e) }
+        if n == 0 && line.is_empty() { fail stop("Onboarding requires input. Use `spar init --help` for flags.") }
+        if n == 0 || line.view_of()[line.len() - 1] == '\n' {
+            let text = line.to_str() catch { _ => fail stop("Please enter UTF-8 text") }
+            let answer = text.trim()
+            return if answer.is_empty() { fallback.clone() } else { move answer }
+        }
+    }
+    fail stop("Please enter a shorter answer")
+}
+
+priv fn onboard(mut db: bsqlite.Database, form: Onboarding) -> Profile needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio
+} fails { Error } {
+    print_text("\nspar / make room for practice\n\n")?
+    let language = parse_language(form.language ?? ask("Practice language (python/typescript)", "typescript")?)?
+    let name = form.name ?? ask("Profile name", std.text.lower(language.label()))?
+    let experience = form.experience ?? ask("Experience", "Experienced, but rusty")?
+    let focus = if form.focus.is_empty() {
+        ask("Focus (comma separated)", "Backend,Data processing,Testing")?.split(",")
+    } else { form.focus.clone() }
+    let minutes = if form.minutes is .Some(m) { m } else {
+        let value = ask("Session length in minutes", "5")?
+        std.num.parse_u64(value) catch { _ => fail stop("Session length must be 1–15 minutes") }
+    }
+    let p = Profile { name: name.clone(), language, experience: experience.clone(), interests: focus.map { s => s.trim() }, minutes }
+    save_profile(mut db, p)?
+    print_text("\nProfile saved. Generation sends your selected profile, recent exercise families and feedback to Codex using your ChatGPT login and normal allowance. Your code stays local.\n\nRun `spar setup`, then `spar`. Try `spar demo` to preview the editor.\n")?
+    p
+}
+
+priv fn list_topics() -> str {
+    let out = ""
+    let category = ""
+    for item in catalog() {
+        if category != item.category {
+            category = item.category.clone()
+            out.push("\n${category.replace("-", " ")}\n")
+        }
+        out.push("  ${item.id} (${item.min_minutes}+ min)\n    ${item.description}\n    Skills: ${std.text.join(item.skills, ", ")}\n")
+    }
+    out.push("\nAll topics also support test-writing reps.\n")
+    out
+}
+
+priv fn profiles(mut db: bsqlite.Database, name: Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Error } {
+    if name is .Some(n) {
+        require(get_profile(mut db, n)?.is_some(), "Unknown profile: $n")?
+        save_setting(mut db, "active", n)?
+    }
+    let active = setting(mut db, "active")? ?? ""
+    for p in profile_list(mut db)? {
+        let mark = if p.name == active { "●" } else { "○" }
+        print_text("$mark ${terminal.sanitize(p.name)} · ${p.language.label()} · ${terminal.sanitize(p.experience)} · ${p.minutes} min\n")?
+    }
+}
+
+priv fn configure(mut db: bsqlite.Database, root: str, model: Option<str>, effort: Option<str>) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Stdio
+} fails { Error } {
+    let s = generation_settings(mut db)?
+    if model is .Some(value) {
+        let id = value.trim()
+        s.model = if id == "default" { .None } else { .Some(move id) }
+    }
+    if effort is .Some(value) {
+        s.effort = if value == "default" { .None } else { .Some(value.clone()) }
+    }
+    if model.is_some() || effort.is_some() {
+        s.validate()?
+        save_setting(mut db, "generation", std.json.encode(s))?
+    }
+    let model_label = s.model ?? "Codex default"
+    let effort_label = s.effort ?? "model default"
+    print_text("Generation settings · $root\nModel: $model_label\nReasoning effort: $effort_label\n")?
+    print_text("Applies to new generation across all profiles here. Cached reps keep their original settings.\nModel access and effort support are checked by Codex during generation.\n")?
+}
+
+priv fn doctor(root: str, settings: Settings) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error } {
+    let job = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move job)
+    let e = engine()?
+    print_text("Data: $root\nGeneration (requested): ${settings.summary()}\nRunner: ${e.name()}\n")?
+    let login = try check_codex(job)
+    if login is .Err(err) { print_text("Codex: ${err.message}\n")? } else { print_text("Codex CLI · ChatGPT login\n")? }
+    let languages: Vec<Language> = [.Python, .Typescript]
+    for l in languages {
+        let result = try available(e, l, job)
+        let label = if result is .Err(err) { err.message.clone() } else { "ready" }
+        print_text("${l.label()}: $label\n")?
+    }
+}
+
+priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals, std.sys.Stdio } {
+    std.sys.SignalWatcher.close(move watcher) catch { e => std.sys.Stdio.eprintln("spar: Could not restore signals (${e.kind})") }
+}
+
+priv fn cli_job(work: Work) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+} fails { Error } {
+    let watcher = std.sys.Signals.open([.Int, .Term]) catch { e => fail io_problem("Cannot watch for cancellation", e) }
+    defer close_watcher(move watcher)
+    let progress_error: Option<Error> = .None
+    let result = try background(work) { job =>
+        if job.recv_timeout(POLL_NS) is .Ok(message) {
+            let _ = std.sys.Stdio.write_out_or_broken_pipe("$message\n") catch { e => {
+                progress_error = .Some(io_problem("Cannot write progress", e))
+                false
+            } }
+        }
+        let signal = std.sys.Signals.try_recv(watcher) catch { e => {
+            progress_error = .Some(io_problem("Cannot read cancellation signal", e))
+            .None
+        } }
+        signal.is_none() && progress_error.is_none()
+    }
+    if progress_error is .Some(error) { fail error.clone() }
+    let outcome = match move result { .Ok(value) => move value, .Err(err) => fail move err }
+    match outcome {
+        .Prepared(n) => print_text("$n validated rep(s) ready.\n")?
+        .Ready => print_text("Runners ready. Run `spar`.\n")?
+        .Graded(_) => fail stop("Unexpected grading result")
+    }
+}
+
+pub struct Launch {
+    pub root: str
+    pub profile: Profile
+    pub difficulty: Option<Difficulty>
+    pub demo: bool = false
+}
+
+priv fn preview(root: str, language: Language) -> Launch needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Random
+} fails { Error } {
+    let p = Profile {
+        name: "Preview", language, experience: "Rusty", interests: ["Caching"], minutes: 5,
+    }
+    let db = open_db(root)?
+    defer bsqlite.Database.close(move db)
+    save_profile(mut db, p)?
+    admit(mut db, p, bundled(language, .Debug), "preview only; not execution validated")?
+    Launch { root: root.clone(), profile: move p, demo: true, difficulty: .None }
+}
+
+priv fn dispatch(options: Options) -> Option<Launch> needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
+} fails { Error } {
+    let difficulty = parse_difficulty(options.difficulty)?
+    if options.action is .Topics { print_text(list_topics())?; return .None }
+    let override_path: Option<str> = .None
+    if options.data_dir is .Some(path) {
+        let path_text = path.to_str() catch { _ => fail stop("The data directory must be a UTF-8 path") }
+        require(!path_text.is_empty(), "The data directory cannot be empty")?
+        override_path = .Some(move path_text)
+    }
+    let root = data_dir(override_path)?
+    let db = open_db(root)?
+    defer bsqlite.Database.close(move db)
+    match options.action {
+        .Init(form) => { let _ = onboard(mut db, form)? }
+        .Profiles(name) => profiles(mut db, name)?
+        .Config { model, effort } => configure(mut db, root, model, effort)?
+        .Setup => cli_job(.Setup)?
+        .Doctor => doctor(root, generation_settings(mut db)?)?
+        .Demo(_) | .Topics => fail stop("Unexpected preview or catalog action")
+        .Practice | .Revisit(_) | .History | .Path | .Prepare { .. } => {
+            let p = if active_profile(mut db)? is .Some(found) { found.clone() }
+            else if options.action is .Practice {
+                onboard(mut db, Onboarding { name: .None, language: .None, experience: .None, focus: [], minutes: .None })?
+            } else { fail stop("Run `spar init` to choose your language and goals") }
+            match options.action {
+                .History => print_text(describe_history(history(mut db, p.name)?))?
+                .Path => print_text(describe_path(path_progress(mut db, p.name)?))?
+                .Prepare { count, offline } => {
+                    let batch = Batch { root: root.clone(), profile: p.clone(), count, offline, difficulty }
+                    cli_job(.Prepare(move batch))?
+                }
+                _ => {
+                    if options.action is .Revisit(id) { revisit(mut db, p, id)? }
+                    return .Some(Launch { root: root.clone(), profile: move p, difficulty })
+                }
+            }
+        }
+    }
+    .None
+}

@@ -1,0 +1,89 @@
+namespace spar
+
+pub struct Observation {
+    pub skill: str
+    pub family: str
+    pub mode: Mode
+    pub outcome: str
+    pub assisted: bool
+}
+
+@derive(std.Json)
+pub struct Feedback { pub family: str, pub reason: str }
+
+@derive(std.Json)
+pub struct Objective {
+    pub difficulty: Difficulty
+    pub difficulty_guidance: str
+    pub skill: str
+    pub mode: Mode
+    pub variation: str
+    pub avoid_families: Vec<str>
+    pub recent_feedback: Vec<Feedback>
+    pub compact_presentation: bool
+    pub topic_candidates: Vec<Topic> = []
+}
+
+priv fn observation(r: Rep, a: Attempt) -> Observation {
+    Observation {
+        skill: r.skill.clone(), family: r.family.clone(), mode: r.mode,
+        outcome: a.outcome.clone(), assisted: a.hints > 0 || a.viewed_solution,
+    }
+}
+
+// History is newest first. Defect reports inform presentation, never skill.
+priv fn objective(p: Profile, history: Vec<Observation>, level: Difficulty) -> Objective {
+    let practice = history.filter { h => h.outcome == "passed" }
+    let skill = ""
+    let fewest = std.u64.MAX
+    for candidate in skills() {
+        let count: u64 = 0
+        for i in 0..std.num.min(15, practice.len()) {
+            if practice[i].skill == candidate { count += 1 }
+        }
+        if count < fewest { skill = candidate.clone(); fewest = count }
+    }
+    for i in 0..std.num.min(5, practice.len()) {
+        if !practice[i].assisted { continue }
+        let resolved = false
+        for j in 0..std.num.min(2, practice.len()) {
+            if !practice[j].assisted && practice[j].skill == practice[i].skill { resolved = true }
+        }
+        if !resolved { skill = practice[i].skill.clone(); break }
+    }
+    let testing_due = practice.len() >= 3
+    for i in 0..std.num.min(4, practice.len()) {
+        if practice[i].mode == .Test { testing_due = false }
+    }
+    if testing_due { skill = "testing" }
+    let mode: Mode = if skill == "testing" { .Test } else if practice.len() % 2 == 0 { .Debug } else { .Build }
+    let independent: u64 = 0
+    for h in practice {
+        if h.skill == skill && !h.assisted { independent += 1 }
+    }
+    let feedback: Vec<Feedback> = []
+    let avoid: Vec<str> = []
+    let compact = p.minutes <= 5
+    for i in 0..std.num.min(5, history.len()) {
+        let h = history[i]
+        avoid.push(h.family.clone())
+        if h.outcome == "too-large" && i < 3 { compact = true }
+        if h.outcome == "too-large" || h.outcome == "unclear" || h.outcome == "broken" {
+            feedback.push(Feedback { family: h.family.clone(), reason: h.outcome.clone() })
+        }
+    }
+    Objective {
+        skill: move skill, mode, difficulty: level, difficulty_guidance: level.guidance(),
+        variation: if independent >= 3 { "A slightly harder variation, still one small decision" }
+                   else { "One focused decision with explicit edge cases" },
+        avoid_families: move avoid, recent_feedback: move feedback, compact_presentation: compact,
+    }
+}
+
+priv fn vary(mut goal: Objective, p: Profile, recent: Vec<Rep>, mut rng: std.rand.Rng) {
+    goal.topic_candidates = shortlist(goal.skill, p.minutes, goal.difficulty, recent, mut rng)
+    if goal.mode != .Test && recent.len() >= 2 && recent[0].mode == goal.mode && recent[1].mode == goal.mode {
+        goal.mode = if goal.mode == .Debug { .Build } else { .Debug }
+    }
+    goal.avoid_families = recent.map { r => r.family.clone() }
+}

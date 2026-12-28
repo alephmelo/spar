@@ -1,0 +1,302 @@
+/// These tests drive the built binary through its real command line and
+/// terminal. The test-only PTY dependency never enters the shipped app.
+namespace spar
+
+priv fn test_binary() -> str needs { std.sys.Env } {
+    std.sys.Env.var("SPAR_TEST_BINARY") ?? "./spar"
+}
+
+priv fn cli_run(root: str, move args: Vec<str>, stdin: str = "") -> Output needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let cmd = std.sys.command(test_binary())
+    cmd.args = move args
+    cmd.args.push("--data-dir")
+    cmd.args.push(root.clone())
+    cmd.timeout_ns = 120 * SECOND
+    let job = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move job)
+    run_process(cmd, stdin, job)?
+}
+
+priv fn cli_ok(root: str, move args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let output = cli_run(root, move args)?
+    require(output.success, output.text())?
+    output.stdout.clone()
+}
+
+priv fn init_python(root: str) needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let _ = cli_ok(root, ["init", "--language", "python", "--name", "My practice", "--experience", "Rusty",
+        "--focus", "Backend,Testing", "--minutes", "5"])?
+}
+
+priv struct TestTerminal {
+    child: pty.Pty
+    screen: vt.Terminal
+}
+
+priv fn open_tui(root: str, args: [str], editor: str = "vi") -> TestTerminal needs {
+    pty.PtySys, std.sys.Env
+} fails { std.sys.IoError } {
+    let options = pty.SpawnOptions {
+        size: pty.WinSize.new(32, 110),
+        env: .Overlay { set: [("TERM", "xterm-256color"), ("SPAR_HOME", root.clone()), ("VISUAL", editor.clone())] },
+    }
+    TestTerminal { child: pty.Pty.spawn(test_binary(), args, options)?, screen: vt.Terminal.new(32, 110) }
+}
+
+priv fn close_tui(move terminal: TestTerminal) needs { pty.PtySys, std.os.Libc } {
+    let TestTerminal { child, .. } = move terminal
+    let _ = pty.Pty.close(move child)
+}
+
+priv fn resize_tui(mut t: TestTerminal, rows: u16, cols: u16) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    t.screen.resize(rows.to_u64(), cols.to_u64())
+    t.child.resize(pty.WinSize.new(rows, cols))?
+}
+
+priv fn see(mut p: TestTerminal, needle: str, seconds: u64 = 10) -> str needs {
+    pty.PtySys, std.os.Libc, std.sys.Stdio
+} fails { std.sys.IoError, Error } {
+    let bytes = std.bytes.Bytes.new()
+    let deadline = std.perf.now_ns() + seconds * SECOND
+    loop {
+        let text = ""
+        for i in 0..p.screen.rows() { text.push(p.screen.row_text(i)); text.push("\n") }
+        if text.contains(needle) { return move text }
+        let left = remaining(deadline, std.perf.now_ns())
+        bytes.clear()
+        let n = p.child.read_within(mut bytes, std.time.nanos(left)) catch {
+            e => {
+                std.sys.Stdio.eprintln("Waiting for $needle (${e.kind}):\n$text")
+                fail move e
+            }
+        }
+        require(left > 0 && n != 0, "Session closed before $needle")?
+        p.screen.feed(bytes.view_of())
+    }
+}
+
+priv fn quit_tui(mut p: TestTerminal) needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError, Error } {
+    p.child.write_all(b"\x11")?
+    let rest = std.bytes.Bytes.new()
+    while p.child.read_within(mut rest, std.time.millis(5000))? > 0 {
+        p.screen.feed(rest.view_of())
+        rest.clear()
+    }
+    require(!p.screen.is_alt_screen(), "Spar did not restore the primary terminal")?
+    if p.child.try_wait() is .Some(status) { require(status.is_success(), "Spar did not exit cleanly")? }
+}
+
+@tag("cli")
+@timeout(ms: 60000)
+test "profiles, shared settings, queue and editor drafts survive real process restarts" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-workflow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        let config = cli_ok(root, ["config", "--model", "test-model", "--effort", "high"])?
+        assert config.contains("test-model") && config.contains("high")
+        assert !cli_run(root, ["config", "--effort", "unknown"])?.success
+        let _ = cli_ok(root, ["init", "--language", "typescript", "--name", "Other", "--experience", "New",
+            "--focus", "UI", "--minutes", "8"])?
+        assert cli_ok(root, ["config"])?.contains("test-model")
+        assert cli_ok(root, ["profiles", "My practice"])?.contains("● My practice")
+        assert cli_ok(root, ["path"])?.contains("Foundations")
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let .Some(profile) = active_profile(mut db)? else { assert false; return }
+        admit(mut db, profile, bundled(.Python, .Debug), "workflow fixture")?
+        let redirected = cli_run(root, [])?
+        assert !redirected.success && redirected.stderr.contains("interactive terminal")
+        assert history(mut db, profile.name)?.is_empty() && queue(mut db, profile.name)?.len() == 1
+        let child = open_tui(root, [])?
+        defer close_tui(move child)
+        let first = see(mut child, "F5 run")?
+        assert first.contains("THE CACHE THAT NEVER FORGETS") && !first.contains("REFERENCE IMPLEMENTATION")
+        child.child.write_all(b"\x1bOQ")?
+        let _ = see(mut child, "HINT 1")?
+        child.child.write_all(b"\x1b3\x1b[200~# draft\r\nassert solve({})\x1b[201~")?
+        let _ = see(mut child, "Unsaved")?
+        child.child.write_all(b"\x13")?
+        let _ = see(mut child, "Saved")?
+        quit_tui(mut child)?
+        let saved = history(mut db, profile.name)?
+        assert saved.len() == 1 && saved[0].attempt.hints == 1
+        assert saved[0].attempt.tests == "# draft\nassert solve({})"
+        assert saved[0].attempt.code == saved[0].rep.starter
+        assert cli_ok(root, ["history"])?.contains("Used hints")
+        let resumed = open_tui(root, [])?
+        defer close_tui(move resumed)
+        let next = see(mut resumed, "F5 run")?
+        assert next.contains("draft") && next.contains("HINT 1")
+        resize_tui(mut resumed, 10, 40)?
+        let _ = see(mut resumed, "Spar needs a little more room")?
+        resize_tui(mut resumed, 22, 68)?
+        let _ = see(mut resumed, "THE CACHE THAT NEVER FORGETS")?
+        resumed.child.write_all(b"\x1bOS")?
+        let _ = see(mut resumed, "Reveal solution?")?
+        resumed.child.write_all(b"\r")?
+        let _ = see(mut resumed, "REFERENCE IMPLEMENTATION")?
+        quit_tui(mut resumed)?
+        let attempts = history(mut db, profile.name)?
+        assert attempts.len() == 1 && attempts[0].attempt.viewed_solution
+        assert attempts[0].attempt.code == attempts[0].rep.starter
+        let _ = cli_ok(root, ["profiles", "Other"])?
+        assert cli_ok(root, ["history"])?.contains("No practice")
+    }
+}
+
+@tag("container")
+@timeout(ms: 180000)
+test "offline CLI to real failed and passing checks, history and fresh revisit" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-full")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        assert cli_ok(root, ["prepare", "--offline"])?.contains("1 validated")
+        let child = open_tui(root, [])?
+        defer close_tui(move child)
+        let _ = see(mut child, "F5 run")?
+        child.child.write_all(b"\x1b[15~")?
+        let _ = see(mut child, "Checking tests")?
+        child.child.write_all(b"ignored while checking")?
+        let _ = see(mut child, "Checks finished", 45)?
+        let r = bundled(.Python, .Debug)
+        child.child.write_all("\x01\x1b[200~${r.reference}\x1b[201~")?
+        let _ = see(mut child, "Previous run")?
+        child.child.write_all("\x1b3\x1b[200~${r.reference_tests}\x1b[201~\x1b[15~")?
+        let _ = see(mut child, "Rep complete", 60)?
+        quit_tui(mut child)?
+        let observed = cli_ok(root, ["history"])?
+        assert observed.contains("passed") && observed.contains("Independent")
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let sessions = history(mut db, "My practice")?
+        assert sessions.len() == 1 && sessions[0].attempt.code == r.reference
+        let again = open_tui(root, ["revisit", sessions[0].attempt.id.clone()])?
+        defer close_tui(move again)
+        let _ = see(mut again, "F5 run")?
+        quit_tui(mut again)?
+        let after = history(mut db, "My practice")?
+        assert after.len() == 2 && after[0].attempt.rep_id == sessions[0].attempt.rep_id
+        assert after[0].attempt.tests.is_empty() && after[0].attempt.code == r.starter
+        assert after[0].attempt.outcome == "in-progress" && after[1].attempt.outcome == "passed"
+    }
+}
+
+@tag("cli")
+@timeout(ms: 60000)
+test "a learner can select, search, undo, edit externally, and replace a broken exercise" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-edit")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let .Some(profile) = active_profile(mut db)? else { assert false; return }
+        let debug = bundled(.Python, .Debug)
+        let test_rep = bundled(.Python, .Test)
+        admit(mut db, profile, debug, "debug")?
+        admit(mut db, profile, test_rep, "test")?
+        let editor = tmp.join("editor tool")?
+        std.sys.write_text(editor, r#"#!/bin/sh
+set -eu
+test "$1" = "argument with spaces"
+test "$(basename "$2")" = tests.py
+grep -q '# regression' "$2"
+printf '# external edit\n' >> "$2"
+"#)?
+        file_mode(editor, 0o700)?
+        let t = open_tui(root, [], "\"$editor\" 'argument with spaces'")?
+        defer close_tui(move t)
+        let _ = see(mut t, "F5 run")?
+        t.child.write_all(b"\x06solve\r")?
+        let _ = see(mut t, "Match selected")?
+        t.child.write_all(b"\x1b")?
+        let _ = see(mut t, "Find closed")?
+        t.child.write_all(b"\x1b[200~renamed\x1b[201~")?
+        let _ = see(mut t, "def renamed")?
+        t.child.write_all(b"\x1a")?
+        let _ = see(mut t, "def solve")?
+        // Select the function name with a drag in the right-hand editor.
+        let dragged = false
+        for row in 0..t.screen.rows() {
+            let line = t.screen.row_text(row)
+            if (try std.text.rfind(line, "def solve")) is .Ok(index) {
+                let x = std.text.str_width(line[0..index]) + 5
+                if x < 42 { continue }
+                let y = row + 1
+                t.child.write_all("\x1b[<0;$x;${y}M\x1b[<32;${x + 5};${y}M\x1b[<0;${x + 5};${y}m")?
+                dragged = true
+                break
+            }
+        }
+        assert dragged
+        t.child.write_all(b"\x1b[200~dragged\x1b[201~")?
+        let _ = see(mut t, "def dragged(value)")?
+        t.child.write_all(b"\x1a")?
+        let _ = see(mut t, "def solve")?
+        // Target the visible Tests placeholder, independent of pane dimensions.
+        let clicked = false
+        for row in 0..t.screen.rows() {
+            let line = t.screen.row_text(row)
+            if (try line.find("Write your own")) is .Ok(index) {
+                let x = std.text.str_width(line[0..index]) + 1
+                t.child.write_all("\x1b[<0;$x;${row + 1}M\x1b[<0;$x;${row + 1}m")?
+                clicked = true
+                break
+            }
+        }
+        assert clicked
+        t.child.write_all(b"\x1b[200~# regression\n\x1b[201~")?
+        let _ = see(mut t, "# regression")?
+        t.child.write_all(b"\x1bOR")?
+        let _ = see(mut t, "External changes loaded and saved")?
+        let before = history(mut db, profile.name)?
+        assert before[0].attempt.code == debug.starter
+        assert before[0].attempt.tests == "# regression\n# external edit\n"
+        t.child.write_all(b"\x1b[19~")?
+        let _ = see(mut t, "Replace this rep?")?
+        t.child.write_all(b"3")?
+        let _ = see(mut t, "CATCH THE EXPIRATION BUG")?
+        t.child.write_all(b"\x1b2\x01\x1b[200~no edit allowed\x1b[201~")?
+        quit_tui(mut t)?
+        let after = history(mut db, profile.name)?
+        assert after.len() == 2 && after[1].attempt.outcome == "broken"
+        assert after[0].attempt.code == test_rep.starter && after[0].attempt.tests.is_empty()
+    }
+}
+
+@tag("cli")
+@timeout(ms: 60000)
+test "onboarding uses defaults and demo keeps its edits and assistance out of the active profile" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-onboard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let incomplete = cli_run(root, ["init"], "python\n")?
+        assert !incomplete.success && cli_ok(root, ["profiles"])?.is_empty()
+        let created = cli_run(root, ["init"], "python\nMorning practice\n\nCLI, Testing\n\n")?
+        assert created.success && created.stdout.contains("Profile saved")
+        assert cli_ok(root, ["profiles"])?.contains("Morning practice · Python · Experienced, but rusty · 5 min")
+        let preview = open_tui(root, ["demo"])?
+        defer close_tui(move preview)
+        let screen = see(mut preview, "PREVIEW")?
+        assert screen.contains("TypeScript") && !screen.contains("Morning practice")
+        preview.child.write_all(b"\x1b[20~")?
+        let _ = see(mut preview, "Preview uses only the bundled rep")?
+        preview.child.write_all(b"\x1bOQ")?
+        let _ = see(mut preview, "HINT 1")?
+        preview.child.write_all(b"\x1b3\x1b[200~// preview only\x1b[201~")?
+        let _ = see(mut preview, "// preview only")?
+        quit_tui(mut preview)?
+        assert cli_ok(root, ["history"])?.contains("No practice recorded")
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let .Some(profile) = active_profile(mut db)? else { assert false; return }
+        assert profile.name == "Morning practice" && profile.interests[1] == "Testing"
+        assert recent_reps(mut db, profile.name)?.is_empty()
+    }
+}

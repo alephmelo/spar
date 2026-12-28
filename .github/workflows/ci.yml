@@ -2,18 +2,26 @@ name: Check Spar
 on: [push, pull_request]
 permissions:
   contents: read
+
 jobs:
   check:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     env:
       SPAR_RUNNER: docker
+      BLOOD_NO_VERDICT_CACHE: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo run --locked -- setup
-      - run: cargo test --locked -- --ignored
+      - uses: anomalyco/blood/.github/actions/setup-blood@5e39bf1df33b6f948a10ad29dc8060682bf0233d # v0.0.26
+      - name: Fetch locked packages
+        run: |
+          blood pkg fetch
+          git diff --exit-code -- package.blood package.lock
+      - run: blood --frozen check
+      - run: blood --frozen lint --dead
+      - run: blood --frozen build --dev -o ./spar
+      - run: blood --frozen test --skip-tag container --show-output
+      - name: Prepare Docker and run isolated exercise workflows
+        run: |
+          ./spar --data-dir "$RUNNER_TEMP/spar-ci" setup
+          blood --frozen test --tag container --show-output

@@ -1,0 +1,237 @@
+namespace spar
+
+// Keep the original table layout and wire format so a pre-migration profile
+// can be opened in place. All user data is passed as bound parameters.
+priv const SCHEMA: str = """
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS profiles (name TEXT PRIMARY KEY, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS reps (id TEXT PRIMARY KEY, profile TEXT NOT NULL, json TEXT NOT NULL, provenance TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', created INTEGER NOT NULL DEFAULT (unixepoch()));
+    CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, rep_id TEXT NOT NULL REFERENCES reps(id), profile TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL DEFAULT (unixepoch()));
+    PRAGMA user_version=1;
+    """
+
+
+priv fn io_problem(context: str, err: std.sys.IoError) -> Error {
+    stop("$context (${err.kind} ${err.path})")
+}
+
+priv fn file_mode(path: str, mode: u32) needs { std.sys.Fs } fails { Error } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => fail io_problem("Cannot open $path", e) }
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode) catch { e => fail io_problem("Cannot set permissions on $path", e) }
+}
+
+priv fn data_dir(override_path: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { Error } {
+    let root = override_path ?? (std.sys.Env.var("SPAR_HOME") ?? "")
+    if root.is_empty() {
+        let .Some(home) = std.sys.home_dir() else { fail stop("Cannot locate data directory. Set SPAR_HOME.") }
+        if std.os.target() == .MacOs {
+            root = std.path.join(home, "Library/Application Support/dev.spar.spar")
+        } else {
+            let base = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(home, ".local/share")
+            root = std.path.join(base, "spar")
+        }
+    }
+    let exists = std.sys.Fs.exists(root) catch { e => fail io_problem("Cannot inspect data directory", e) }
+    if !exists {
+        std.sys.Fs.make_dir_all(root) catch { e => fail io_problem("Cannot create data directory", e) }
+        file_mode(root, 0o700)?
+    }
+    std.sys.Fs.resolve(root) catch { e => fail io_problem("Cannot resolve data directory", e) }
+}
+
+priv fn db_error(e: bsqlite.Error) -> Error { stop("Practice database error ($e)") }
+
+priv fn open_db(root: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let path = std.path.join(root, "spar.sqlite3")
+    let db = bsqlite.Database.open_rw(path) catch { e => fail stop("Cannot open $path ($e)") }
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(5000))
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let _ = db.exec(SCHEMA) catch { e => fail db_error(e) }
+    move db
+}
+
+priv fn bind_text(values: [str]) -> Vec<bsqlite.OwnedVal> {
+    let params: Vec<bsqlite.OwnedVal> = []
+    for value in values { params.push(bsqlite.OwnedVal.text(value)) }
+    params
+}
+
+priv fn query(mut db: bsqlite.Database, sql: str, fields: [str]) -> bsqlite.RowSet needs { std.sys.Fs } fails { Error } {
+    let params = bind_text(fields)
+    db.query_params(sql, params) catch { e => fail db_error(e) }
+}
+
+priv fn execute(mut db: bsqlite.Database, sql: str, fields: [str]) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    // bsqlite deliberately holds its wall clock fixed until the caller updates it.
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let params = bind_text(fields)
+    let _ = db.exec_params(sql, params) catch { e => fail db_error(e) }
+}
+
+priv fn column(rows: bsqlite.RowSet, i: u64, j: u64) -> str fails { Error } {
+    if rows.cell(i, j) is .Some(cell) {
+        if cell.as_str() is .Some(s) { return s.clone() }
+    }
+    fail stop("Expected text in the practice database")
+}
+
+priv fn read_record<T: std.Json>(rows: bsqlite.RowSet, i: u64, j: u64) -> T fails { Error } {
+    let json = column(rows, i, j)?
+    std.json.decode<T>(json) catch { e => fail stop("Invalid saved data at byte ${e.at}") }
+}
+
+priv fn setting(mut db: bsqlite.Database, key: str) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "SELECT value FROM settings WHERE key=?1", [key.clone()])?
+    if rows.is_empty() { .None } else { .Some(column(rows, 0, 0)?) }
+}
+
+priv fn save_setting(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    execute(mut db, "INSERT INTO settings (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [key.clone(), value.clone()])?
+}
+
+priv fn generation_settings(mut db: bsqlite.Database) -> Settings needs { std.sys.Fs } fails { Error } {
+    let .Some(json) = setting(mut db, "generation")? else { return Settings {} }
+    let s = std.json.decode<Settings>(json) catch { _ => fail stop("Invalid saved generation settings") }
+    s.validate()?
+    s
+}
+
+priv fn get_profile(mut db: bsqlite.Database, name: str) -> Option<Profile> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "SELECT json FROM profiles WHERE name=?1", [name.clone()])?
+    if rows.is_empty() { .None } else { .Some(read_record<Profile>(rows, 0, 0)?) }
+}
+
+priv fn active_profile(mut db: bsqlite.Database) -> Option<Profile> needs { std.sys.Fs } fails { Error } {
+    let .Some(name) = setting(mut db, "active")? else { return .None }
+    get_profile(mut db, name)?
+}
+
+priv fn profile_list(mut db: bsqlite.Database) -> Vec<Profile> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "SELECT json FROM profiles ORDER BY name", [])?
+    let out: Vec<Profile> = []
+    for i in 0..rows.len() { out.push(read_record<Profile>(rows, i, 0)?) }
+    out
+}
+
+@inline
+priv fn transaction(mut db: bsqlite.Database, write: (mut bsqlite.Database) -> Result<(), Error>) needs {
+    std.sys.Fs
+} fails { Error } {
+    let _ = db.exec("BEGIN IMMEDIATE") catch { e => fail db_error(e) }
+    try {
+        if write(mut db) is .Err(e) { fail e.clone() }
+        let _ = db.exec("COMMIT") catch { e => fail db_error(e) }
+    } catch { original => {
+        let _ = db.exec("ROLLBACK") catch { e => fail stop("${original.message} (rollback failed: $e)") }
+        fail move original
+    } }
+}
+
+priv fn save_profile(mut db: bsqlite.Database, p: Profile) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    p.validate()?
+    transaction(mut db) { mut tx =>
+        try {
+            if get_profile(mut tx, p.name)? is .Some(old) {
+                require(old.language == p.language, "Use a new profile name for another language to preserve history")?
+            }
+            execute(mut tx, "INSERT INTO profiles VALUES (?1,?2) ON CONFLICT(name) DO UPDATE SET json=excluded.json",
+                [p.name.clone(), std.json.encode(p)])?
+            save_setting(mut tx, "active", p.name)?
+        }
+    }?
+}
+
+pub struct Queued { pub id: str, pub rep: Rep }
+
+pub struct Session { pub rep: Rep, pub attempt: Attempt }
+
+priv fn queue(mut db: bsqlite.Database, profile: str) -> Vec<Queued> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "SELECT id,json FROM reps WHERE profile=?1 AND state='ready' ORDER BY created,rowid",
+        [profile.clone()])?
+    let out: Vec<Queued> = []
+    for i in 0..rows.len() {
+        out.push(Queued { id: column(rows, i, 0)?, rep: read_record<Rep>(rows, i, 1)? })
+    }
+    out
+}
+
+priv fn admit(mut db: bsqlite.Database, p: Profile, r: Rep, provenance: str) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random
+} fails { Error } {
+    r.validate()?
+    require(r.language == p.language, "Exercise language does not match the profile")?
+    let id = new_id()?
+    transaction(mut db) { mut tx =>
+        try {
+            require(queue(mut tx, p.name)?.len() < 5, "Queue has a five-rep limit. Practise a cached rep first.")?
+            execute(mut tx, "INSERT INTO reps (id,profile,json,provenance) VALUES (?1,?2,?3,?4)",
+                [move id, p.name.clone(), std.json.encode(r), provenance.clone()])?
+        }
+    }?
+}
+
+priv fn recent_reps(mut db: bsqlite.Database, profile: str) -> Vec<Rep> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "SELECT json FROM reps WHERE profile=?1 ORDER BY created DESC,rowid DESC LIMIT 12",
+        [profile.clone()])?
+    let out: Vec<Rep> = []
+    for i in 0..rows.len() { out.push(read_record<Rep>(rows, i, 0)?) }
+    out
+}
+
+priv fn save_attempt(mut db: bsqlite.Database, a: Attempt) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let state = if a.outcome == "in-progress" { "active" } else { "done" }
+    transaction(mut db) { mut tx =>
+        try {
+            execute(mut tx, """
+                INSERT INTO attempts (id,rep_id,profile,json) VALUES (?1,?2,?3,?4)
+                ON CONFLICT(id) DO UPDATE SET json=excluded.json,updated=unixepoch()
+                """, [a.id.clone(), a.rep_id.clone(), a.profile.clone(), std.json.encode(a)])?
+            execute(mut tx, "UPDATE reps SET state=?1 WHERE id=?2 AND profile=?3",
+                [move state, a.rep_id.clone(), a.profile.clone()])?
+        }
+    }?
+}
+
+priv const HISTORY_QUERY: str = """
+    SELECT a.json,r.json FROM attempts a JOIN reps r ON r.id=a.rep_id
+    WHERE a.profile=?1 AND r.profile=?1 ORDER BY a.updated DESC,a.rowid DESC
+    """
+
+priv fn history(mut db: bsqlite.Database, profile: str) -> Vec<Session> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, "$HISTORY_QUERY LIMIT 100", [profile.clone()])?
+    let out: Vec<Session> = []
+    for i in 0..rows.len() {
+        out.push(Session { attempt: read_record<Attempt>(rows, i, 0)?, rep: read_record<Rep>(rows, i, 1)? })
+    }
+    out
+}
+
+// Count independent completions beyond the history window without loading
+// the learner's source or a copy of the full exercise for every replay.
+priv fn path_progress(mut db: bsqlite.Database, profile: str) -> Vec<Milestone> needs { std.sys.Fs } fails { Error } {
+    let rows = query(mut db, """
+        SELECT DISTINCT r.id, r.json FROM attempts a JOIN reps r ON r.id=a.rep_id
+        WHERE a.profile=?1 AND r.profile=?1
+          AND json_extract(a.json, '$.outcome')='passed'
+          AND coalesce(json_extract(a.json, '$.hints'), 0)=0
+          AND coalesce(json_extract(a.json, '$.viewed_solution'), 0)=0
+        """, [profile.clone()])?
+    let levels = milestones()
+    for i in 0..rows.len() {
+        record_progress(mut levels, column(rows, i, 0)?, read_record<Rep>(rows, i, 1)?)
+    }
+    levels
+}
+
+priv fn observations(sessions: Vec<Session>) -> Vec<Observation> {
+    let out: Vec<Observation> = []
+    for s in sessions {
+        if s.attempt.outcome != "in-progress" { out.push(observation(s.rep, s.attempt)) }
+    }
+    out
+}

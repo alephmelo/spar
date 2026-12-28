@@ -1,0 +1,135 @@
+namespace spar
+
+test "profile, frozen draft, settings, and assistance survive reopen and revisit" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-store")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = data_dir(.Some(tmp.join("profiles")?))?
+        let p = sample_profile(.Python)
+        p.name = "Ada's history"
+        {
+            let db = open_db(root)?
+            defer bsqlite.Database.close(move db)
+            save_profile(mut db, p)?
+            save_setting(mut db, "generation", r#"{"model":"demo-1","effort":"high"}"#)?
+            let r = bundled(.Python, .Debug)
+            admit(mut db, p, r, "test")?
+            let .Some(s) = next_cached(mut db, p)? else { assert false; return }
+            let a = s.attempt.clone()
+            a.code = "# saved"
+            a.tests = "assert solve({})"
+            a.hints = 1
+            save_attempt(mut db, a)?
+            assert queue(mut db, p.name)?.is_empty()
+            let other = sample_profile(.Typescript)
+            save_profile(mut db, other)?
+            assert history(mut db, other.name)?.is_empty()
+            let conflict = other.clone()
+            conflict.name = p.name.clone()
+            assert (try save_profile(mut db, conflict)).is_err()
+        }
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let .Some(other) = active_profile(mut db)? else { assert false; return }
+        assert other.language == .Typescript
+        assert profile_list(mut db)?.len() == 2
+        let config = generation_settings(mut db)?
+        assert config.summary() == "model: demo-1 · effort: high"
+        let .Some(s) = next_cached(mut db, p)? else { assert false; return }
+        assert s.attempt.code == "# saved" && s.attempt.tests == "assert solve({})"
+        assert s.attempt.hints == 1
+        assert (try revisit(mut db, p, .None)).is_err()
+        let a = s.attempt.clone()
+        a.outcome = "passed"
+        save_attempt(mut db, a)?
+        revisit(mut db, p, .Some(a.id.clone()))?
+        let .Some(fresh) = next_cached(mut db, p)? else { assert false; return }
+        assert fresh.attempt.id != a.id && fresh.attempt.rep_id == a.rep_id
+        assert fresh.attempt.code == s.rep.starter && fresh.attempt.tests.is_empty()
+        assert fresh.attempt.assistance() == "Independent"
+        let sessions = history(mut db, p.name)?
+        assert observations(sessions).len() == 1
+        assert describe_history(sessions).contains("Used hints")
+        assert recent_reps(mut db, p.name)?.len() == 1
+        assert path_progress(mut db, p.name)?[0].completed.len() == 0
+    }
+}
+
+@timeout(ms: 60000)
+test "milestones include old independent completions and count a repeated rep once" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-path")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = open_db(tmp.path())?
+        defer bsqlite.Database.close(move db)
+        let p = sample_profile(.Python)
+        save_profile(mut db, p)?
+        let topics = catalog()
+        for i in 0..7 {
+            let r = bundled(.Python, if i % 2 == 0 { .Build } else { .Debug })
+            r.topic = .Some(topics[i % 3].id.clone())
+            r.difficulty = .Some(.Easy)
+            admit(mut db, p, r, "milestone fixture")?
+            let .Some(s) = next_cached(mut db, p)? else { assert false; return }
+            let a = s.attempt.clone()
+            a.outcome = "passed"
+            if i == 5 { a.hints = 1 }
+            if i == 6 { a.viewed_solution = true }
+            save_attempt(mut db, a)?
+        }
+        let incomplete = path_progress(mut db, p.name)?
+        assert recommended(incomplete) == .Easy && incomplete[0].completed.len() == 5
+        revisit(mut db, p, .None)?
+        let .Some(replay) = next_cached(mut db, p)? else { assert false; return }
+        let independent = replay.attempt.clone()
+        independent.outcome = "passed"
+        save_attempt(mut db, independent)?
+        // The entire recent window now consists of the same passed rep.
+        for _ in 0..100 {
+            independent.id = new_id()?
+            save_attempt(mut db, independent)?
+        }
+        let window = history(mut db, p.name)?
+        assert window.len() == 100
+        assert window.all { s => s.attempt.rep_id == independent.rep_id }
+        let levels = path_progress(mut db, p.name)?
+        assert levels[0].completed.len() == 6 && levels[0].topics.len() == 3 && levels[0].modes.len() == 2
+        assert recommended(levels) == .Medium && describe_path(levels).contains("→ L2 Patterns")
+        assert recommended(path_progress(mut db, "unrelated")?) == .Easy
+    }
+}
+
+test "v1 examples stay in the brief, edited assertions survive and replacements release the queue" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-legacy")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db = open_db(tmp.path())?
+        defer bsqlite.Database.close(move db)
+        let p = sample_profile(.Typescript)
+        save_profile(mut db, p)?
+        let old = bundled(p.language, .Test)
+        old.version = 1
+        old.examples.clear()
+        let raw = std.json.encode(old).replace(r#""examples":[],"#, "")
+        assert !raw.contains(r#""examples":"#)
+        let legacy = std.json.decode<Rep>(raw)?
+        admit(mut db, p, legacy, "legacy")?
+        let .Some(s) = next_cached(mut db, p)? else { assert false; return }
+        let attempt = s.attempt.clone()
+        attempt.tests = "${s.rep.visible_tests}\n"
+        save_attempt(mut db, attempt)?
+        let .Some(clean) = next_cached(mut db, p)? else { assert false; return }
+        assert clean.attempt.tests.is_empty() && brief(clean).contains(legacy.visible_tests.trim())
+        attempt.tests.push("// my change\n")
+        save_attempt(mut db, attempt)?
+        let .Some(kept) = next_cached(mut db, p)? else { assert false; return }
+        assert kept.attempt.tests == attempt.tests
+        attempt.outcome = "broken"
+        save_attempt(mut db, attempt)?
+        assert next_cached(mut db, p)?.is_none()
+        let goal = objective(p, observations(history(mut db, p.name)?), .Easy)
+        assert goal.recent_feedback.len() == 1 && goal.recent_feedback[0].reason == "broken"
+        assert goal.skill == objective(p, [], .Easy).skill
+        assert (try revisit(mut db, p, .Some(attempt.id.clone()))).is_err()
+    }
+}

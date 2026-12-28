@@ -1,0 +1,206 @@
+namespace spar
+
+priv fn scroll(mut a: Article, key: u32, height: u64) {
+    let step = std.num.max(1, remaining(height, 1))
+    let max = remaining(a.rows.len(), height)
+    if key == terminal.KEY_HOME { a.top = 0 }
+    else if key == terminal.KEY_END { a.top = max }
+    else if key == terminal.KEY_UP { a.top = remaining(a.top, 1) }
+    else if key == terminal.KEY_DOWN { a.top = std.num.min(max, a.top + 1) }
+    else if key == terminal.KEY_PAGE_UP { a.top = remaining(a.top, step) }
+    else if key == terminal.KEY_PAGE_DOWN { a.top = std.num.min(max, a.top + step) }
+}
+
+priv fn scroll_pane(mut w: Workspace, pane: Pane, key: u32) {
+    let height = remaining(w.layout.area(pane).h.to_u64(), 2)
+    match pane {
+        .Brief => scroll(mut w.brief, key, height)
+        .Results => scroll(mut w.results, key, height)
+        .Output => scroll(mut w.output, key, height)
+        .Code => { let _ = w.code.navigate(key, 0, height) }
+        .Tests => { let _ = w.tests.navigate(key, 0, height) }
+    }
+}
+
+priv fn mouse(mut w: Workspace, kind: u8, button: u8, x: u64, y: u64, mods: u8) {
+    let wheel = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN
+    if w.modal != .None {
+        if wheel && w.modal == .Help {
+            if kind == terminal.MOUSE_SCROLL_UP { w.help.top = remaining(w.help.top, 3) }
+            else { w.help.top += 3 }
+        }
+        return
+    }
+    let .Some(pane) = w.layout.at(x, y) else { return }
+    if wheel {
+        let down = kind == terminal.MOUSE_SCROLL_DOWN
+        let height = remaining(w.layout.area(pane).h.to_u64(), 2)
+        if pane == .Code { w.code.scroll(down, height); return }
+        if pane == .Tests { w.tests.scroll(down, height); return }
+        let key = if down { terminal.KEY_DOWN } else { terminal.KEY_UP }
+        for _ in 0..3 { scroll_pane(mut w, pane, key) }
+        return
+    }
+    if button != 0 || (kind != terminal.MOUSE_PRESS && kind != terminal.MOUSE_DRAG) { return }
+    if kind == terminal.MOUSE_DRAG && pane != w.focus { return }
+    w.focus = pane
+    let a = w.layout.area(pane)
+    if !a.inset(1, 1).contains(x, y) { return }
+    let extend = kind == terminal.MOUSE_DRAG || mods & terminal.MOD_SHIFT != 0
+    let row = y - a.y.to_u64() - 1
+    let col = x - a.x.to_u64() - 1
+    if pane == .Code {
+        let target = row + w.code.top
+        let cx = remaining(col, gutter(w.code))
+        w.code.point(target, cx, extend)
+    } else if pane == .Tests {
+        let target = row + w.tests.top
+        let cx = remaining(col, gutter(w.tests))
+        w.tests.point(target, cx, extend)
+    }
+}
+
+priv fn paste(mut w: Workspace, text: str) fails { Error } {
+    if w.modal == .Find {
+        let query = terminal.sanitize(text).replace("\n", " ")
+        w.search = limited("${w.search}$query", 200)
+        return
+    }
+    if w.modal != .None || !w.editable(w.focus) { return }
+    let changed = if w.focus == .Tests { w.tests.insert(text)? } else { w.code.insert(text)? }
+    if changed { w.edited() }
+}
+
+priv fn find_next(mut w: Workspace) {
+    w.focus = w.target
+    if w.search.is_empty() { w.status = "Type text to find, then press Enter."; return }
+    let found = if w.target == .Tests { w.tests.find(w.search) } else { w.code.find(w.search) }
+    w.status = if !found { "No matches for ‘${w.search}’" }
+        else if w.modal == .Find { "Match selected · Enter or Ctrl+G next · Esc to edit" }
+        else { "Match selected · Ctrl+G next" }
+}
+
+priv fn modal_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, ctrl: bool) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random
+} fails { Error } {
+    let overlay = w.modal
+    if key == terminal.KEY_ESCAPE {
+        w.modal = .None
+        if overlay == .Find { w.status = "Find closed · Ctrl+G next match" }
+        return
+    }
+    if overlay == .Find {
+        if key == terminal.KEY_ENTER || (ctrl && key == 'g') { find_next(mut w) }
+        else if key == terminal.KEY_BACKSPACE {
+            let at = prev_char(w.search, w.search.len())
+            w.search = w.search[0..at].clone()
+        } else if !ctrl && printable(key) { paste(mut w, std.text.from_scalar(key))? }
+        return
+    }
+    if overlay == .Help {
+        if key == terminal.KEY_F1 + 9 { w.modal = .None }
+        else { scroll(mut w.help, key, 18) }
+        return
+    }
+    w.modal = .None
+    if overlay == .Solution && key == terminal.KEY_ENTER { w.save(mut db, .Reveal)? }
+    if overlay == .Replace && key >= '1' && key <= '3' {
+        let reason = if key == '1' { "too-large" } else if key == '2' { "unclear" } else { "broken" }
+        w.save(mut db, .Reject(move reason))?
+        w.next(mut db)?
+    }
+}
+
+priv fn editor_key(mut e: Editor, a: ui.tokens.Area, key: u32, mods: u8, editable: bool) -> bool fails { Error } {
+    if mods & terminal.MOD_CTRL != 0 && key == 'a' { e.select_all(); return false }
+    if !a.is_empty() {
+        let width = remaining(a.w.to_u64(), gutter(e) + 3)
+        e.layout(width)
+    }
+    if e.navigate(key, mods, remaining(a.h.to_u64(), 2)) { return false }
+    if !editable { return false }
+    e.type_key(key, mods)?
+}
+
+priv fn workspace_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, mods: u8) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process
+} fails { Error } {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let alt = mods & terminal.MOD_ALT != 0
+    let shift = mods & terminal.MOD_SHIFT != 0
+    if ctrl && key == 'q' {
+        w.save(mut db, .Draft)?
+        w.request = .Quit
+        return
+    }
+    if w.modal != .None { modal_key(mut w, mut db, key, ctrl)?; return }
+    let f = terminal.KEY_F1
+    if key == terminal.KEY_ESCAPE {
+        if w.busy { w.request = .Cancel; w.status = "Cancelling…"; return }
+        w.code.selection.anchor = w.code.selection.caret
+        w.tests.selection.anchor = w.tests.selection.caret
+        if w.detail != .Checks { w.checks(); w.focus = w.default_pane() }
+        w.save(mut db, .Draft)?
+        w.status = "Saved. Ctrl+Q to close."
+    } else if key == f {
+        w.focus = .Brief
+        w.brief.top = 0
+    } else if key == f + 9 {
+        w.modal = .Help
+        w.help.top = 0
+    } else if alt && key == 'o' {
+        if w.detail != .Checks { w.checks() }
+        w.focus = if w.focus == .Output { .Results } else { .Output }
+    } else if alt && key >= '1' && key <= '4' {
+        w.focus = if key == '1' { .Brief } else if key == '2' { .Code } else if key == '3' { .Tests } else { .Results }
+    } else if alt && (key == terminal.KEY_UP || key == terminal.KEY_DOWN || key == terminal.KEY_PAGE_UP || key == terminal.KEY_PAGE_DOWN) {
+        scroll_pane(mut w, .Brief, key)
+    } else if key == terminal.KEY_TAB && shift {
+        w.focus = w.focus.next()
+    } else if key == f + 6 || (alt && key == '5') {
+        let name = w.launch.profile.name
+        let text = describe_history(history(mut db, name)?)
+        w.results.set("$name / observed practice\n\n$text")
+        w.focus = .Results
+        w.detail = .History
+    } else if ctrl && key == 'f' {
+        w.target = if w.focus == .Tests { .Tests } else { .Code }
+        w.focus = w.target
+        w.search = ""
+        w.modal = .Find
+        w.status = "Enter to find · Esc returns to editing"
+    } else if ctrl && key == 'g' { find_next(mut w) }
+    else if ctrl && (key == 'c' || key == 'v' || key == 'x') {
+        if w.focus != .Code && w.focus != .Tests { return }
+        if key != 'c' && !w.editable(w.focus) { w.status = "This file is read-only right now."; return }
+        let changed = if w.focus == .Tests { clipboard(mut w.tests, key)? } else { clipboard(mut w.code, key)? }
+        if changed { w.edited() } else { w.status = "Copied selection." }
+    } else if w.busy && key >= f && key < f + 10 { return }
+    else if key == f + 1 && !w.done() { w.save(mut db, .Hint)? }
+    else if key == f + 2 && !w.done() && w.session.is_some() {
+        w.save(mut db, .Draft)?
+        w.request = .External
+    } else if key == f + 3 && w.session.is_some() { w.modal = .Solution }
+    else if key == f + 4 && !w.done() && w.session.is_some() {
+        w.save(mut db, .Draft)?
+        w.request = .Assess
+    } else if key == f + 5 {
+        if w.done() || w.session.is_none() { w.next(mut db)? }
+        else { w.status = "Finish or replace this rep before starting the next." }
+    } else if key == f + 7 && !w.done() && w.session.is_some() { w.modal = .Replace }
+    else if key == f + 8 {
+        if w.launch.demo { w.status = "Preview uses only the bundled rep." } else { w.request = .Prepare }
+    } else if ctrl && key == 's' {
+        w.save(mut db, .Draft)?
+        w.status = "Saved."
+    } else if !alt {
+        let pane = w.focus
+        let editable = w.editable(pane)
+        let changed = match pane {
+            .Code => editor_key(mut w.code, w.layout.code, key, mods, editable)?
+            .Tests => editor_key(mut w.tests, w.layout.tests, key, mods, editable)?
+            _ => { scroll_pane(mut w, pane, key); false }
+        }
+        if changed { w.edited() }
+    }
+}

@@ -1,0 +1,67 @@
+namespace spar
+
+priv fn sample_candidate(id: str) -> GeneratedRep {
+    let r = bundled(.Python, .Debug)
+    let checks = r.checks.map { c =>
+        GeneratedCheck { name: "Behavior ${c.requirement}", requirement: c.requirement.clone(), code: c.code.clone() }
+    }
+    GeneratedRep {
+        topic: id.clone(), title: r.title.clone(), family: r.family.clone(),
+        brief: Brief {
+            summary: "Filter cache entries by expiry.",
+            input: ValueSpec { kind: "object", description: "An object with now and entries." },
+            output: ValueSpec { kind: "array", description: "The live keys in input order." },
+            constraints: ["All numbers are safe integers."],
+        },
+        checks: move checks, requirements: r.requirements.clone(), starter: r.starter.clone(),
+        examples: r.examples.clone(), reference: r.reference.clone(), reference_tests: r.reference_tests.clone(),
+        mutants: r.mutants.clone(), explanation: r.explanation.clone(),
+        hints: Hints { concept: r.hints[0].clone(), strategy: r.hints[1].clone(), solution: r.hints[2].clone() },
+    }
+}
+
+test "the provider schema and stored rep preserve the local objective" {
+    let p = sample_profile(.Python)
+    let goal = objective(p, [], .Medium)
+    let rng = std.rand.seeded(19)
+    vary(mut goal, p, [], mut rng)
+    let schema = std.json.Value.parse(generation_schema(goal)?)?
+    let enumeration = schema.get("properties")?.get("topic")?.get("enum")?
+    assert enumeration.len() == 3 && !schema.encode().contains(r"$ref")
+    let id = goal.topic_candidates[0].id.clone()
+    assert enumeration.at(0)?.as_str() == .Some(id.clone())
+    let candidate = sample_candidate(id)
+    let raw = std.json.encode(candidate)
+    let rep = convert_candidate(raw, p, goal)?
+    assert rep.topic == .Some(id.clone()) && rep.language == p.language && rep.mode == goal.mode
+    assert rep.difficulty == .Some(.Medium)
+    assert rep.visible_tests.contains("_spar_json_equal") && rep.brief.contains("INPUT GUARANTEES")
+    assert rep.checks[0].label(0) == "R1 · Behavior R1"
+    let extra = raw.replace(r#""title":"#, r#""command":"hidden-value","title":"#)
+    let .Err(err) = try convert_candidate(extra, p, goal) else { assert false; return }
+    assert !err.message.contains("hidden-value")
+    candidate.topic = "invented"
+    assert (try convert_candidate(std.json.encode(candidate), p, goal)).is_err()
+    candidate.topic = move id
+    candidate.brief.output.kind = "boolean"
+    assert (try convert_candidate(std.json.encode(candidate), p, goal)).is_err()
+    candidate.brief.output.kind = "array"
+    candidate.examples[1].input_json = r#"{"entries":[{"ttl":5,"key":"tea","created":10}],"now":14}"#
+    let duplicate = try convert_candidate(std.json.encode(candidate), p, goal)
+    assert duplicate is .Err(err) && err.message == "Duplicate example input"
+    candidate.examples.push(candidate.examples[0].clone())
+    assert (try convert_candidate(std.json.encode(candidate), p, goal)).is_err()
+}
+
+test "provider failures do not expose hidden content or retry account errors" {
+    let result = Output {
+        success: false, timed_out: false, stderr: "",
+        stdout: r#"{"type":"item.completed","message":"quota reference solution"}
+{"type":"turn.failed","error":{"message":"invalid_json_schema: secret detail"}}"#,
+    }
+    let err = generation_failure(result)
+    assert !err.retryable && err.message.contains("invalid_json_schema")
+    assert !err.message.contains("secret") && !err.message.contains("solution")
+    result.stdout = r#"{"type":"error","message":"network connection"}"#
+    assert generation_failure(result).retryable
+}

@@ -1,0 +1,68 @@
+namespace spar
+
+priv fn screen_text(g: terminal.Grid) -> str {
+    let out = ""
+    for y in 0..g.rows {
+        for x in 0..g.cols { out.push(terminal.cell_text(g, x, y)) }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn fixture(mode: Mode) -> Workspace {
+    let p = sample_profile(.Typescript)
+    let w = Workspace.new(Launch { root: "", profile: move p, difficulty: .None, demo: true })
+    let r = bundled(.Typescript, mode)
+    let a = Attempt { id: "", rep_id: "", profile: "", code: r.starter.clone() }
+    w.load(Session { rep: move r, attempt: move a })
+    w
+}
+
+test "all practice panes remain usable at the compact boundary and wide sizes" {
+    let w = fixture(.Debug)
+    let sizes: Vec<(u64, u64)> = [(68, 22), (80, 24), (100, 30), (120, 36)]
+    let panes: Vec<Pane> = [.Brief, .Code, .Tests, .Results, .Output]
+    for size in sizes {
+        let (cols, rows) = size
+        let g = terminal.new_grid(cols, rows)
+        for focus in panes {
+            w.focus = focus
+            draw(mut g, mut w)
+            assert terminal.verify_invariants(g)
+            let screen = screen_text(g)
+            for item in ["THE CACHE THAT NEVER FORGETS", "Brief", "Code", "Tests", "A cache entry",
+                "export function solve", "Write your own", "F5 run", "Ctrl+Q quit"] {
+                assert screen.contains(item)
+            }
+            assert screen.contains("Results") || focus == .Output
+            assert screen.contains("Output") || (cols < 100 && focus != .Output)
+            assert !screen.contains("REFERENCE IMPLEMENTATION") && !screen.contains("HINT 1")
+            assert g.cursor_visible == (focus == .Code || focus == .Tests)
+        }
+    }
+    let small = terminal.new_grid(40, 10)
+    draw(mut small, mut w)
+    assert screen_text(small).contains("Spar needs a little more room")
+}
+
+test "test writing starts in Tests with a read-only implementation" {
+    let w = fixture(.Test)
+    let g = terminal.new_grid(120, 36)
+    assert w.focus == .Tests && !w.editable(.Code) && w.editable(.Tests)
+    draw(mut g, mut w)
+    let text = screen_text(g)
+    assert text.contains("read-only") && text.contains("assert.deepEqual")
+}
+
+test "active time excludes background work and pauses after a minute of inactivity" {
+    let w = fixture(.Debug)
+    let t = w.tick
+    w.time(t + 80 * SECOND)
+    assert w.active == 60 * SECOND
+    w.last_input = w.tick
+    w.busy = true
+    w.time(t + 90 * SECOND)
+    w.busy = false
+    w.time(t + 95 * SECOND)
+    assert w.active == 65 * SECOND
+}

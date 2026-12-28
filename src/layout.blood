@@ -1,0 +1,60 @@
+namespace spar
+
+@derive(Copy)
+pub struct Layout {
+    pub brief: ui.tokens.Area = ui.tokens.Area.zero()
+    pub code: ui.tokens.Area = ui.tokens.Area.zero()
+    pub tests: ui.tokens.Area = ui.tokens.Area.zero()
+    pub results: ui.tokens.Area = ui.tokens.Area.zero()
+    pub output: ui.tokens.Area = ui.tokens.Area.zero()
+}
+
+priv fn rect(x: u64, y: u64, width: u64, height: u64) -> ui.tokens.Area {
+    ui.tokens.Area.new(x.to_u16(), y.to_u16(), width.to_u16(), height.to_u16())
+}
+
+pub fn Layout.area(l: Layout, p: Pane) -> ui.tokens.Area {
+    match p { .Brief => l.brief, .Code => l.code, .Tests => l.tests, .Results => l.results, .Output => l.output }
+}
+
+pub fn Layout.at(l: Layout, x: u64, y: u64) -> Option<Pane> {
+    let panes: Vec<Pane> = [.Brief, .Code, .Tests, .Results, .Output]
+    for p in panes { if l.area(p).contains(x, y) { return .Some(p) } }
+    .None
+}
+
+priv fn arrange(cols: u64, rows: u64, focus: Pane, detail: Detail) -> Layout {
+    let l = Layout {}
+    if cols < 68 || rows < 22 { return move l }
+    let wide = cols >= 100
+    let width = cols - 2
+    let feedback = if focus == .Output || focus == .Results {
+        std.num.min(rows - 15, std.num.min(rows / 3, 16))
+    } else if rows >= 30 { 5 } else { 3 }
+    let field = rows - 5 - feedback
+    let bw = if wide { width * 38 / 100 } else { width }
+    let bh = if wide { field } else { std.num.min(8, std.num.max(4, field / 3)) }
+    l.brief = rect(1, 2, bw, bh)
+    let x = if wide { bw + 1 } else { 1 }
+    let y = if wide { 2 } else { 2 + bh }
+    let height = if wide { field } else { field - bh }
+    let code = std.num.max(3, std.num.min(height - 3, height * (if focus == .Tests { 40 } else { 62 }) / 100))
+    l.code = rect(x, y, cols - 1 - x, code)
+    l.tests = rect(x, y + code, cols - 1 - x, height - code)
+    let bottom = 2 + field
+    if wide && detail == .Checks {
+        let rw = width * (if focus == .Output { 31 } else if focus == .Results { 64 } else { 46 }) / 100
+        l.results = rect(1, bottom, rw, feedback)
+        l.output = rect(1 + rw, bottom, width - rw, feedback)
+    } else if focus == .Output {
+        l.output = rect(1, bottom, width, feedback)
+    } else {
+        l.results = rect(1, bottom, width, feedback)
+    }
+    l
+}
+
+priv fn gutter(e: Editor) -> u64 {
+    let count = e.doc.line_count()
+    if count < 100 { 3 } else if count < 1000 { 4 } else if count < 10000 { 5 } else { 6 }
+}

@@ -1,0 +1,14 @@
+namespace spar
+
+test "a rejected preparation reports its error through the joined worker" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let p = sample_profile(.Python)
+        let work = Work.Prepare(Batch { root: "", profile: move p, count: 6, offline: true })
+        let response = try background(work) { job =>
+            let _ = job.recv_timeout(20_000_000)
+            true
+        }
+        let .Err(err) = response else { assert false; return }
+        assert err.message.contains("1–5")
+    }
+}

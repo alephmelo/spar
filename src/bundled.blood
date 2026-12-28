@@ -1,0 +1,122 @@
+/// The preview and offline queue share one exercise, with three starting points.
+namespace spar
+
+priv fn bundled(language: Language, mode: Mode) -> Rep {
+    let title = match mode {
+        .Build => "A little room in the cache"
+        .Debug => "The cache that never forgets"
+        .Test => "Catch the expiration bug"
+    }
+    let brief = match mode {
+        .Build => "Implement the function from this specification."
+        .Debug => "Repair the comparison and add a regression test."
+        .Test => "Write tests that accept the correct implementation and catch an expiration boundary bug. The implementation is read-only."
+    }
+    let intro = "A cache entry is live strictly before its expiration time. Implement solve(value), returning live entry keys in input order. value contains now (integer) and entries (an array of {key: string, created: integer, ttl: nonnegative integer}). All numbers are safe integers. Entries expire at created + ttl, including the exact boundary. There are at most 100 entries. Do not mutate the input."
+    let source = match language { .Python => python_cache(), .Typescript => typescript_cache() }
+    let starter = match mode {
+        .Build => source.stub.clone()
+        .Debug => source.bug.clone()
+        .Test => source.correct.clone()
+    }
+    Rep {
+        version: 2, title: move title, language, mode, skill: "boundaries", family: "cache-expiration", minutes: 5,
+        brief: "$intro $brief", starter: move starter,
+        requirements: [
+            Requirement { id: r#"R1"#, description: r#"Return live keys in input order; preserve input."# },
+            Requirement { id: r#"R2"#, description: r#"An entry is expired when now >= created + ttl; ttl 0 expires immediately."# },
+            Requirement { id: r#"R3"#, description: r#"An empty cache returns an empty list."# },
+        ],
+        examples: [
+            Example { input_json: r#"{"now":14,"entries":[{"key":"tea","created":10,"ttl":5}]}"#, output_json: r#"["tea"]"#, explanation: r#"The entry is still live one second before expiration."# },
+            Example { input_json: r#"{"now":16,"entries":[{"key":"tea","created":10,"ttl":5}]}"#, output_json: r#"[]"#, explanation: r#"The entry has expired, so no keys are returned."# },
+        ],
+        hints: [
+            "Think about the last instant at which an entry is still live.",
+            "Try a test with now exactly equal to created + ttl.",
+            "The live condition is now < created + ttl. Equality means expired.",
+        ],
+        explanation: "Expiration defines an exclusive upper bound. Comparing now with created + ttl using < makes equality expired, handles a zero TTL, and keeps the live interval precise. A regression test at the exact boundary distinguishes < from <=.",
+        visible_tests: source.visible.clone(), checks: source.checks.clone(),
+        reference: source.correct.clone(), reference_tests: source.tests.clone(),
+        mutants: [Mutant { requirement: "R2", code: source.bug.clone() }],
+    }
+}
+
+priv struct CacheSource { stub: str, bug: str, correct: str, visible: str, tests: str, checks: Vec<Check> }
+
+priv fn python_cache() -> CacheSource {
+    CacheSource {
+        stub: r#"def solve(value):
+    # TODO: return the live keys
+    return []
+"#,
+        bug: r#"def solve(value):
+    return [entry["key"] for entry in value["entries"]
+            if value["now"] <= entry["created"] + entry["ttl"]]
+"#,
+        correct: r#"def solve(value):
+    return [entry["key"] for entry in value["entries"]
+            if value["now"] < entry["created"] + entry["ttl"]]
+"#,
+        visible: r#"assert solve({'now': 14, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == ['tea']
+"#,
+        tests: r#"assert solve({'now': 14, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == ['tea']
+assert solve({'now': 15, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == []
+assert solve({'now': 16, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == []
+assert solve({'now': 0, 'entries': []}) == []
+"#,
+        checks: [
+            Check { requirement: "R1", code: r#"assert solve({'now': 14, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == ['tea']
+import copy
+value = {"now": 12, "entries": [{"key": "b", "created": 10, "ttl": 5}, {"key": "a", "created": 11, "ttl": 2}]}
+before = copy.deepcopy(value)
+assert solve(value) == ["b", "a"]
+assert value == before"# },
+            Check { requirement: "R2", code: r#"assert solve({'now': 15, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == []
+assert solve({'now': 16, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == []
+assert solve({'now': 10, 'entries': [{'key': 'zero', 'created': 10, 'ttl': 0}]}) == []"# },
+            Check { requirement: "R3", code: r#"assert solve({'now': 0, 'entries': []}) == []"# },
+        ],
+    }
+}
+
+priv fn typescript_cache() -> CacheSource {
+    CacheSource {
+        stub: r#"export function solve(value: any): string[] {
+  // TODO: return the live keys
+  return [];
+}
+"#,
+        bug: r#"export function solve(value: any): string[] {
+  return value.entries
+    .filter((entry: any) => value.now <= entry.created + entry.ttl)
+    .map((entry: any) => entry.key);
+}
+"#,
+        correct: r#"export function solve(value: any): string[] {
+  return value.entries
+    .filter((entry: any) => value.now < entry.created + entry.ttl)
+    .map((entry: any) => entry.key);
+}
+"#,
+        visible: r#"assert.deepEqual(solve({"now": 14, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), ["tea"]);
+"#,
+        tests: r#"assert.deepEqual(solve({"now": 14, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), ["tea"]);
+assert.deepEqual(solve({"now": 15, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), []);
+assert.deepEqual(solve({"now": 16, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), []);
+assert.deepEqual(solve({"now": 0, "entries": []}), []);
+"#,
+        checks: [
+            Check { requirement: "R1", code: r#"assert.deepEqual(solve({"now": 14, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), ["tea"]);
+const value = {now: 12, entries: [{key: "b", created: 10, ttl: 5}, {key: "a", created: 11, ttl: 2}]};
+const before = structuredClone(value);
+assert.deepEqual(solve(value), ["b", "a"]);
+assert.deepEqual(value, before);"# },
+            Check { requirement: "R2", code: r#"assert.deepEqual(solve({"now": 15, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), []);
+assert.deepEqual(solve({"now": 16, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}), []);
+assert.deepEqual(solve({"now": 10, "entries": [{"key": "zero", "created": 10, "ttl": 0}]}), []);"# },
+            Check { requirement: "R3", code: r#"assert.deepEqual(solve({"now": 0, "entries": []}), []);"# },
+        ],
+    }
+}

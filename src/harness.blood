@@ -1,0 +1,145 @@
+/// Only these adapters and the exercise snapshot run inside the sandbox.
+namespace spar
+
+priv const PYTHON_HARNESS: str = r#"import contextlib
+import io
+import json
+import traceback
+
+# A shared budget bounds the entire result envelope, even for noisy code.
+_remaining = 8192
+
+
+def bounded(text):
+    global _remaining
+    text = str(text).encode("utf-8", "replace").decode("utf-8")
+    kept = text[:min(_remaining, 4096)]
+    _remaining -= len(kept)
+    return kept + ("\n[output truncated]" if len(kept) < len(text) else "")
+
+
+class Capture(io.TextIOBase):
+    def __init__(self):
+        self.parts = []
+        self.truncated = False
+
+    def write(self, text):
+        if not self.truncated:
+            kept = bounded(text)
+            self.parts.append(kept)
+            self.truncated = kept.endswith("[output truncated]")
+        return len(text)
+
+    def value(self):
+        return "".join(self.parts)
+
+
+def run(encoded):
+    results = []
+    startup_out, startup_err = Capture(), Capture()
+    load_error = ""
+    with contextlib.redirect_stdout(startup_out), contextlib.redirect_stderr(startup_err):
+        try:
+            from solution import solve
+        except BaseException:
+            load_error = bounded(traceback.format_exc(limit=6))
+    for index, (name, source) in enumerate(json.loads(encoded)):
+        out, err = Capture(), Capture()
+        detail = ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            if load_error:
+                status, detail = "error", load_error
+            else:
+                try:
+                    exec(compile(source, "rep_checks", "exec"), {"solve": solve})
+                    status = "passed"
+                except AssertionError:
+                    status = "failed"
+                    detail = bounded(traceback.format_exc(limit=6))
+                except BaseException:
+                    status = "error"
+                    detail = bounded(traceback.format_exc(limit=6))
+        results.append({"name": name, "status": status,
+                        "stdout": (startup_out.value() if index == 0 else "") + out.value(),
+                        "stderr": (startup_err.value() if index == 0 else "") + err.value(),
+                        "detail": detail if not load_error or index == 0 else "Module could not load"})
+    print("\nSPAR_RESULTS:" + json.dumps(results, ensure_ascii=False))
+"#
+
+priv const TYPESCRIPT_HARNESS: str = r#"import assert from 'node:assert/strict';
+type CheckResult = { name: string; status: string; stdout: string; stderr: string; detail: string };
+const results: CheckResult[] = [];
+let remaining = 8192;
+const rawOut = process.stdout.write.bind(process.stdout);
+const rawErr = process.stderr.write.bind(process.stderr);
+function bounded(text: string): string {
+  text = text.toWellFormed();
+  let kept = '';
+  let count = 0;
+  const limit = Math.min(remaining, 4096);
+  for (const character of text) {
+    if (count >= limit) break;
+    kept += character;
+    count++;
+  }
+  remaining -= count;
+  return kept + (kept.length < text.length ? '\n[output truncated]' : '');
+}
+function capture(result: CheckResult) {
+  const writer = (stream: 'stdout' | 'stderr') => (chunk: any, encoding?: any, callback?: any): boolean => {
+    if (!result[stream].endsWith('[output truncated]')) {
+      result[stream] += bounded(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    }
+    const done = typeof encoding === 'function' ? encoding : callback;
+    if (typeof done === 'function') done();
+    return true;
+  };
+  process.stdout.write = writer('stdout') as typeof process.stdout.write;
+  process.stderr.write = writer('stderr') as typeof process.stderr.write;
+}
+function restore() { process.stdout.write = rawOut; process.stderr.write = rawErr; }
+function detail(error: unknown): string {
+  return bounded(error instanceof Error ? (error.stack || error.message) : String(error));
+}
+const startup: CheckResult = { name: 'Module load', status: 'passed', stdout: '', stderr: '', detail: '' };
+let solve: any;
+let loadFailed = false;
+capture(startup);
+try { ({ solve } = await import('./solution.ts')); }
+catch (error) { loadFailed = true; startup.detail = detail(error); }
+finally { restore(); }
+async function check(name: string, body: () => Promise<void>) {
+  const result: CheckResult = { name, status: 'passed', stdout: '', stderr: '', detail: '' };
+  if (results.length === 0) { result.stdout = startup.stdout; result.stderr = startup.stderr; }
+  capture(result);
+  try {
+    if (loadFailed) {
+      result.status = 'error';
+      result.detail = results.length === 0 ? startup.detail : 'Module could not load';
+    } else { await body(); }
+  } catch (error) {
+    result.status = error instanceof assert.AssertionError ? 'failed' : 'error';
+    result.detail = detail(error);
+  } finally { restore(); }
+  results.push(result);
+}
+"#
+
+priv const JSON_EQUAL: str = r#"import json
+
+
+def _spar_json_equal(actual, expected):
+    if isinstance(expected, bool) or expected is None:
+        return type(actual) is type(expected) and actual == expected
+    if isinstance(expected, (int, float)):
+        return isinstance(actual, (int, float)) and not isinstance(actual, bool) and actual == expected
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
+            _spar_json_equal(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(
+            _spar_json_equal(a, e) for a, e in zip(actual, expected)
+        )
+    return type(actual) is type(expected) and actual == expected
+"#

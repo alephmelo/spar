@@ -1,0 +1,30 @@
+namespace spar
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        std.sys.Process.ignore_sigpipe()
+        try {
+            let options = cli.parse_bytes<Options>(std.os.args_bytes())?
+            if options.action is .Practice | .Revisit | .Demo {
+                // Refuse a redirected session before it can consume a queued
+                // rep, create a revisit, or change the active profile.
+                require(std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1),
+                    "Practice needs an interactive terminal. Run `spar --help` for other commands.")?
+            }
+            if options.action is .Demo(language) {
+                let tmp = std.r#test.TempDir.with_prefix("spar-demo") catch { e => fail io_problem("Cannot make preview directory", e) }
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                practice(preview(tmp.path(), parse_language(language)?)?)?
+            } else if dispatch(options)? is .Some(launch) {
+                practice(launch)?
+            }
+            0
+        } catch {
+            Error { message, .. } => {
+                std.sys.Stdio.eprintln("spar: ${terminal.sanitize(message)}")
+                1
+            }
+            usage => cli.report(move usage)
+        }
+    }
+}

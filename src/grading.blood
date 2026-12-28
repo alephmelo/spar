@@ -1,0 +1,104 @@
+namespace spar
+
+priv fn acceptance(r: Rep) -> Vec<Script> {
+    let tests: Vec<Script> = []
+    for i in 0..r.checks.len() {
+        let c = r.checks[i]
+        tests.push(Script { name: c.label(i), code: c.code.clone() })
+    }
+    tests
+}
+
+priv fn add_examples(mut tests: Vec<Script>, r: Rep) {
+    for i in 0..r.examples.len() {
+        tests.push(Script { name: "Example ${i + 1}", code: r.examples[i].assertion(r.language) })
+    }
+}
+
+// Negative evidence must be an assertion failure. Crashes, timeouts and
+// syntax errors must never make a broken exercise eligible for the queue.
+priv fn validate_exercise(e: Engine, r: Rep, job: std.sync.Channel<str>) needs {
+    std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random
+} fails { Error } {
+    r.validate()?
+    let l = r.language
+    let checks = acceptance(r)
+    require(evaluate(e, l, r.reference, checks, job)?.passed(), "Reference failed acceptance checks")?
+    let visible: Vec<Script> = [Script { name: "Visible examples", code: r.visible_tests.clone() }]
+    add_examples(mut visible, r)
+    require(evaluate(e, l, r.reference, visible, job)?.passed(), "Reference failed visible examples")?
+    let starter = evaluate(e, l, r.starter, checks, job)?
+    if r.mode == .Test {
+        require(starter.passed() && r.starter == r.reference, "Test rep must start with the correct implementation")?
+    } else {
+        require(starter.assertion_failed(), "Starter must fail an assertion, with no runtime errors")?
+    }
+    if r.mode == .Test || (r.version == 1 && r.mode == .Debug) {
+        require(evaluate(e, l, r.starter, visible, job)?.passed(), "Starter must pass visible examples")?
+    }
+    let reference: Vec<Script> = [Script { name: "Reference test suite", code: r.reference_tests.clone() }]
+    require(evaluate(e, l, r.reference, reference, job)?.passed(), "Reference tests rejected correct behavior")?
+    if r.mode == .Debug {
+        require(evaluate(e, l, r.starter, reference, job)?.assertion_failed(), "Reference regression tests must catch the starter bug")?
+    }
+    let missed = false
+    for mutant in r.mutants {
+        let mapped: Vec<Script> = []
+        for c in r.checks {
+            if c.requirement == mutant.requirement {
+                mapped.push(Script { name: c.requirement.clone(), code: c.code.clone() })
+            }
+        }
+        require(evaluate(e, l, mutant.code, mapped, job)?.assertion_failed(), "Negative check failed to catch the intended bug by assertion")?
+        require(evaluate(e, l, mutant.code, reference, job)?.assertion_failed(), "Reference test suite did not detect a mutant")?
+        if r.mode == .Test && evaluate(e, l, mutant.code, visible, job)?.passed() { missed = true }
+    }
+    if r.mode == .Test { require(missed, "Starter tests already catch every mutant")? }
+}
+
+priv fn verdict(move name: str, ok: bool) -> CheckResult {
+    CheckResult { name: move name, status: if ok { "passed" } else { "failed" } }
+}
+
+priv fn assess(e: Engine, r: Rep, code: str, tests: str, job: std.sync.Channel<str>) -> Evaluation needs {
+    std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random
+} fails { Error } {
+    let l = r.language
+    let empty = tests.trim().is_empty()
+    let learner: Vec<Script> = [Script { name: "Your tests", code: tests.clone() }]
+    if r.mode == .Test {
+        if empty {
+            return Evaluation { checks: [CheckResult {
+                name: "Write your own tests", status: "failed",
+                detail: "The Tests editor is empty. Add assertions using solve(value) that distinguish correct behavior from bugs.",
+            }] }
+        }
+        let result = evaluate(e, l, r.reference, learner, job)?
+        if !result.passed() { return move result }
+        for i in 0..r.mutants.len() {
+            let mutant = r.mutants[i]
+            let caught = evaluate(e, l, mutant.code, learner, job)?.assertion_failed()
+            result.checks.push(verdict("Catch bug ${i + 1} (${mutant.requirement})", caught))
+        }
+        return move result
+    }
+    let checks = acceptance(r)
+    add_examples(mut checks, r)
+    if !empty { checks.append_cloned(learner) }
+    let result = evaluate(e, l, code, checks, job)?
+    if r.mode == .Debug {
+        if empty {
+            result.checks.push(CheckResult {
+                name: "Add a regression test", status: "failed",
+                detail: "Write a test in Tests that catches the original bug. Examples are provided in the brief.",
+            })
+        } else if result.passed() {
+            // Additional grading runs contribute only a verdict. Their captured
+            // output may contain the reference or a hidden implementation.
+            let correct = evaluate(e, l, r.reference, learner, job)?.passed()
+            let caught = evaluate(e, l, r.starter, learner, job)?.assertion_failed()
+            result.checks.push(verdict("Regression test detects the bug and accepts correct behavior", correct && caught))
+        }
+    }
+    result
+}

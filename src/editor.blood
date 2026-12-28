@@ -1,0 +1,266 @@
+/// Selections and syntax spans use UTF-8 byte offsets. Only the visual rows
+/// wrap. Editing, search and persistence always operate on the original text.
+namespace spar
+
+priv const FILE_LIMIT: u64 = 32_000
+
+priv fn remaining(n: u64, used: u64) -> u64 { if n > used { n - used } else { 0 } }
+
+@derive(Copy)
+pub struct CodeRow {
+    pub start: u64
+    pub end: u64
+    pub first_token: u64
+    pub number: u64
+    pub continued: bool
+}
+
+pub struct Editor {
+    pub doc: ui.doc.Document
+    pub language: Language
+    pub selection: ui.doc.Selection = ui.doc.Selection {}
+    pub saved: str
+    pub width: u64 = 0
+    pub laid_out: u64 = 0
+    pub rows: Vec<CodeRow> = []
+    pub tokens: Vec<syntax.Span> = []
+    pub top: u64 = 0
+    pub goal_col: Option<u64> = .None
+}
+
+pub fn Editor.new(text: str, language: Language) -> Editor {
+    let source = text.replace("\r\n", "\n").replace("\r", "\n")
+    let doc = ui.doc.Document.new(source.clone(), ui.doc.HistoryLimit { edits: 100 })
+    Editor { doc: move doc, language, saved: move source }
+}
+
+pub fn Editor.dirty(e: Editor) -> bool { e.doc.text() != e.saved }
+
+pub fn Editor.selected(e: Editor) -> str {
+    let text = e.doc.text()
+    text[e.selection.start()..e.selection.end()].clone()
+}
+
+priv fn prev_char(s: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme(s, at) }
+}
+
+priv fn next_char(s: str, at: u64) -> u64 {
+    if at == s.len() { at } else { std.text.next_grapheme(s, at) }
+}
+
+priv fn line_start(s: str, at: u64) -> u64 {
+    if (try std.text.rfind(s[0..at], "\n")) is .Ok(n) { n + 1 } else { 0 }
+}
+
+priv fn line_end(s: str, at: u64) -> u64 { std.text.find_from(s, "\n", at) ?? s.len() }
+
+priv fn cell_width(s: str, start: u64, end: u64) -> u64 {
+    // A literal tab in pasted source is displayed as four spaces.
+    std.text.str_width_range(s, start, end) + std.bytes.count_byte(s[start..end], 9u8) * 4
+}
+
+priv fn hit_offset(s: str, start: u64, end: u64, col: u64) -> u64 {
+    let at = start
+    let x: u64 = 0
+    while at < end {
+        let c = std.text.cluster_at(s, at)
+        x += if s.byte(at) == '\t' { 4 } else { c.width }
+        if x > col { break }
+        at = c.end
+    }
+    at
+}
+
+pub fn Editor.layout(mut e: Editor, width: u64) {
+    if e.laid_out == e.doc.rev() && e.width == width && !e.rows.is_empty() { return }
+    e.laid_out = e.doc.rev()
+    e.width = width
+    e.rows.clear()
+    e.tokens.clear()
+    let lexer = syntax.start(e.language.extension())
+    let spans: Vec<syntax.Span> = []
+    let s = e.doc.text()
+    let start: u64 = 0
+    let number: u64 = 1
+    loop {
+        let end = line_end(s, start)
+        let token = e.tokens.len()
+        spans.clear()
+        syntax.lex_line(mut lexer, s[start..end], mut spans)
+        for span in spans {
+            e.tokens.push(syntax.Span { start: start + span.start, end: start + span.end, tone: span.tone })
+        }
+        let row = start
+        loop {
+            let next = hit_offset(s, row, end, width)
+            if next == row && row < end { next = next_char(s, row) }
+            while token < e.tokens.len() && e.tokens[token].end <= row { token += 1 }
+            e.rows.push(CodeRow { start: row, end: next, number, continued: row != start, first_token: token })
+            if next == end { break }
+            row = next
+        }
+        if end == s.len() { break }
+        start = end + 1
+        number += 1
+    }
+}
+
+pub fn Editor.cursor_row(e: Editor) -> u64 {
+    let lo: u64 = 0
+    let hi = e.rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if e.rows[mid].start <= e.selection.caret { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Editor.ensure_visible(mut e: Editor, height: u64) {
+    let row = e.cursor_row()
+    e.top = std.num.min(e.top, remaining(e.rows.len(), height))
+    if row < e.top { e.top = row }
+    if row >= e.top + height { e.top = remaining(row + 1, height) }
+}
+
+pub fn Editor.place(mut e: Editor, at: u64, extend: bool) {
+    e.selection.caret = ui.doc.boundary(e.doc.text(), at, .After)
+    if !extend { e.selection.anchor = e.selection.caret }
+    e.goal_col = .None
+}
+
+// A soft wrap shares a byte offset with the next row. Use the last
+// grapheme on the requested row so an upward motion cannot get stuck.
+priv fn row_position(e: Editor, row: u64, col: u64) -> u64 {
+    let r = e.rows[row]
+    let at = hit_offset(e.doc.text(), r.start, r.end, col)
+    if at == r.end && row + 1 < e.rows.len() && e.rows[row + 1].continued {
+        return prev_char(e.doc.text(), at)
+    }
+    at
+}
+
+pub fn Editor.point(mut e: Editor, row: u64, col: u64, extend: bool) {
+    if e.rows.is_empty() { return }
+    let at = row_position(e, std.num.min(row, e.rows.len() - 1), col)
+    e.place(at, extend)
+}
+
+pub fn Editor.scroll(mut e: Editor, down: bool, height: u64) {
+    if height == 0 || e.rows.is_empty() { return }
+    let last = remaining(e.rows.len(), height)
+    e.top = if down { std.num.min(last, e.top + 3) } else { std.num.min(last, remaining(e.top, 3)) }
+    let row = e.cursor_row()
+    let visible = std.num.max(e.top, std.num.min(row, e.top + height - 1))
+    if row != visible {
+        let col = cell_width(e.doc.text(), e.rows[row].start, e.selection.caret)
+        e.point(visible, col, false)
+    }
+}
+
+pub fn Editor.select_all(mut e: Editor) {
+    e.selection = ui.doc.Selection { caret: e.doc.len() }
+    e.goal_col = .None
+}
+
+pub fn Editor.find(mut e: Editor, query: str) -> bool {
+    if query.is_empty() { return false }
+    let s = e.doc.text()
+    let at = std.text.find_from(s, query, e.selection.end()) ?? (s.find(query) ?? s.len())
+    if at == s.len() { return false }
+    let sel = ui.doc.Selection {
+        anchor: ui.doc.boundary(s, at, .Before), caret: ui.doc.boundary(s, at + query.len(), .After),
+    }
+    e.selection = sel
+    e.goal_col = .None
+    true
+}
+
+pub fn Editor.navigate(mut e: Editor, key: u32, mods: u8, height: u64) -> bool {
+    let shift = mods & terminal.MOD_SHIFT != 0
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let at = e.selection.caret
+    let text = e.doc.text()
+    let target: u64 = 0
+    let goal: Option<u64> = .None
+    if key == terminal.KEY_LEFT {
+        target = if !shift && !e.selection.is_empty() { e.selection.start() } else { prev_char(text, at) }
+    } else if key == terminal.KEY_RIGHT {
+        target = if !shift && !e.selection.is_empty() { e.selection.end() } else { next_char(text, at) }
+    } else if key == terminal.KEY_HOME {
+        target = if ctrl { 0 } else { line_start(text, at) }
+    } else if key == terminal.KEY_END {
+        target = if ctrl { text.len() } else { line_end(text, at) }
+    } else if key == terminal.KEY_UP || key == terminal.KEY_DOWN || key == terminal.KEY_PAGE_UP || key == terminal.KEY_PAGE_DOWN {
+        if e.rows.is_empty() { return true }
+        let row = e.cursor_row()
+        let col = e.goal_col ?? cell_width(text, e.rows[row].start, at)
+        let step = if key == terminal.KEY_PAGE_UP || key == terminal.KEY_PAGE_DOWN { height } else { 1 }
+        let dest = if key == terminal.KEY_UP || key == terminal.KEY_PAGE_UP { remaining(row, step) }
+            else { std.num.min(row + step, e.rows.len() - 1) }
+        target = row_position(e, dest, col)
+        goal = .Some(col)
+    } else { return false }
+    e.place(target, shift)
+    e.goal_col = goal
+    true
+}
+
+priv fn change(mut e: Editor, edit: ui.doc.Edit) -> bool {
+    let rev = e.doc.rev()
+    let .Some(delta) = e.doc.apply(rev, edit) else { return false }
+    // A second event can arrive before the next frame is laid out.
+    e.rows.clear()
+    e.place(delta.at + delta.inserted_len, false)
+    true
+}
+
+pub fn Editor.insert(mut e: Editor, text: str) -> bool fails { Error } {
+    let cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    let retained = e.doc.len() - (e.selection.end() - e.selection.start())
+    require(cleaned.len() + retained <= FILE_LIMIT, "File limit is 32 KB. Edit or paste less.")?
+    let edit = ui.doc.Edit.Replace { selection: e.selection, text: move cleaned }
+    change(mut e, edit)
+}
+
+priv fn indent(e: Editor, tab: bool) -> str {
+    let s = e.doc.text()
+    let at = e.selection.start()
+    let start = line_start(s, at)
+    let step: u64 = if e.language == .Python { 4 } else { 2 }
+    if tab { return std.text.repeat(" ", step - cell_width(s, start, at) % step) }
+    let i = start
+    while i < at && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    let prefix = s[start..at].trim_end()
+    let extra = if prefix.ends_with(":") || prefix.ends_with("{") || prefix.ends_with("[") || prefix.ends_with("(") {
+        std.text.repeat(" ", step)
+    } else { "" }
+    "\n${s[start..i]}$extra"
+}
+
+priv fn printable(key: u32) -> bool {
+    key >= 32 && key != 127 && key <= 0x10ffff && !(key >= 57344 && key <= 63743)
+}
+
+pub fn Editor.type_key(mut e: Editor, key: u32, mods: u8) -> bool fails { Error } {
+    let shift = mods & terminal.MOD_SHIFT != 0
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    if ctrl {
+        if key == 'z' && !shift { return change(mut e, .Undo) }
+        if key == 'y' || key == 'z' { return change(mut e, .Redo) }
+        return false
+    }
+    if key == terminal.KEY_DELETE || key == terminal.KEY_BACKSPACE {
+        if e.selection.is_empty() {
+            let at = e.selection.caret
+            e.selection.anchor = if key == terminal.KEY_BACKSPACE { prev_char(e.doc.text(), at) } else { next_char(e.doc.text(), at) }
+        }
+        return e.insert("")?
+    }
+    if key == terminal.KEY_TAB || key == terminal.KEY_ENTER {
+        let space = indent(e, key == terminal.KEY_TAB)
+        return e.insert(space)?
+    }
+    if printable(key) { return e.insert(std.text.from_scalar(key))? }
+    false
+}

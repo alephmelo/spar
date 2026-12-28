@@ -1,0 +1,176 @@
+/// Provider output has no authority over the language, duration, runner,
+/// filesystem paths or practice objective. Never echo an untrusted value
+/// from the provider in a validation error. It may contain a solution.
+namespace spar
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ValueSpec { pub kind: str, pub description: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Brief {
+    pub summary: str
+    pub input: ValueSpec
+    pub output: ValueSpec
+    pub constraints: Vec<str>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Hints { pub concept: str, pub strategy: str, pub solution: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GeneratedCheck { pub requirement: str, pub name: str, pub code: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GeneratedRep {
+    pub topic: str
+    pub title: str
+    pub family: str
+    pub brief: Brief
+    pub requirements: Vec<Requirement>
+    pub starter: str
+    pub examples: Vec<Example>
+    pub checks: Vec<GeneratedCheck>
+    pub hints: Hints
+    pub reference: str
+    pub reference_tests: str
+    pub mutants: Vec<Mutant>
+    pub explanation: str
+}
+
+priv fn generation_schema(goal: Objective) -> str fails { Error } {
+    let ids = goal.topic_candidates.map { t => t.id.clone() }
+    require(!ids.is_empty() && ids.len() <= 3, "Generation requires a shortlist of 1–3 topics")?
+    RESPONSE_SCHEMA.replace(r#"["SPAR_TOPIC_IDS"]"#, std.json.encode(ids))
+}
+
+priv fn valid_family(s: str) -> bool {
+    if s.is_empty() || s.len() > 80 || s.starts_with("-") || s.ends_with("-") || s.contains("--") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '-' && !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) { return false }
+    }
+    true
+}
+
+priv fn has_any(s: str, parts: [str]) -> bool {
+    for part in parts { if s.contains(part) { return true } }
+    false
+}
+
+priv fn prose(s: str, limit: u64) -> u64 fails { Error } {
+    require(single_line(s, limit) &&
+        !has_any(std.text.lower(s), ["```", "input:", "output:", "example:", "examples:"]),
+        "Invalid prose. Use a short single paragraph without example blocks.")?
+    std.text.words_views(s).len()
+}
+
+priv fn source_ok(code: str) fails { Error } {
+    require(valid_source(code) && !code.contains("```"), "Invalid source. Use up to 100 lines and 8 KB without code fences.")?
+}
+
+priv fn accepts(kind: str, value: std.json.Value) -> bool {
+    match kind {
+        "null" => value.is_null()
+        "boolean" => value.is_bool()
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some()
+        "number" => value.is_number()
+        "string" => value.is_str()
+        "array" => value.is_array()
+        "object" => value.is_object()
+        _ => false
+    }
+}
+
+// DOM equality includes object insertion order. JSON object keys may arrive
+// in any order, including inside arrays. Preserve array order and JSON types.
+priv fn same_input(left: std.json.Value, right: std.json.Value) -> bool {
+    if left is .Object { keys, values } {
+        if !right.is_object() || keys.len() != right.len() { return false }
+        for i in 0..keys.len() {
+            let .Some(other) = right.get_view(keys[i]) else { return false }
+            if !same_input(values[i], other) { return false }
+        }
+        return true
+    }
+    if left is .List { items } && right is .List { items: other } {
+        if items.len() != other.len() { return false }
+        for i in 0..items.len() { if !same_input(items[i], other[i]) { return false } }
+        return true
+    }
+    left == right
+}
+
+priv fn teaching_text(b: Brief, language: Language, mode: Mode) -> str {
+    let task = match mode {
+        .Build => "Implement solve(value) from the requirements below."
+        .Debug => "Fix the implementation and add a regression test that catches its bug."
+        .Test => "Write tests that distinguish correct behavior from plausible bugs. The implementation is read-only."
+    }
+    let signature = if language == .Python { "def solve(value)" } else { "export function solve(value)" }
+    let text = "${b.summary}\n\nYOUR TASK\n$task\n\nINTERFACE\n$signature"
+    text.push("\n\nINPUT\n${b.input.kind}: ${b.input.description}\n\nOUTPUT\n${b.output.kind}: ${b.output.description}")
+    text.push("\n\nINPUT GUARANTEES\n• ${std.text.join(b.constraints, "\n• ")}")
+    text
+}
+
+priv fn convert_candidate(json: str, profile: Profile, goal: Objective) -> Rep fails { Error } {
+    require(json.len() <= 64000, "Generated rep exceeds size limit")?
+    let g = std.json.decode<GeneratedRep>(json) catch {
+        e => fail problem("Invalid generation contract. Missing, unknown, or incorrectly typed field at byte ${e.at}.")
+    }
+    require(goal.topic_candidates.any { t => t.id == g.topic }, "Exercise topic is outside the requested shortlist")?
+    require(valid_family(g.family), "Invalid family")?
+    require(!goal.avoid_families.contains(g.family), "Exercise repeats a recent family")?
+    require(!g.brief.constraints.is_empty() && g.brief.constraints.len() <= 4, "Expected 1–4 constraints")?
+    require(!g.examples.is_empty() && g.examples.len() <= 3, "Expected 1–3 examples")?
+    let _ = prose(g.title, 100)?
+    let _ = prose(g.explanation, 320)?
+    let hints: Vec<str> = [g.hints.concept.clone(), g.hints.strategy.clone(), g.hints.solution.clone()]
+    for hint in hints { let _ = prose(hint, 320)? }
+    source_ok(g.starter)?
+    source_ok(g.reference)?
+    source_ok(g.reference_tests)?
+    for mutant in g.mutants { source_ok(mutant.code)? }
+    let words = prose(g.brief.summary, 320)? + prose(g.brief.input.description, 320)? + prose(g.brief.output.description, 320)?
+    for c in g.brief.constraints { words += prose(c, 320)? }
+    for i in 0..g.requirements.len() {
+        require(g.requirements[i].id == "R${i + 1}", "Requirement IDs must be consecutive from R1")?
+        words += prose(g.requirements[i].description, 320)?
+    }
+    let checks: Vec<Check> = []
+    for c in g.checks {
+        words += prose(c.name, 100)?
+        source_ok(c.code)?
+        checks.push(Check { requirement: c.requirement.clone(), name: .Some(c.name.clone()), code: c.code.clone() })
+    }
+    let inputs: Vec<std.json.Value> = []
+    let examples: Vec<Example> = []
+    for e in g.examples {
+        words += prose(e.explanation, 320)?
+        let input = example_value(e.input_json)?
+        let output = example_value(e.output_json)?
+        require(accepts(g.brief.input.kind, input), "Example input does not match the declared JSON kind")?
+        require(accepts(g.brief.output.kind, output), "Example output does not match the declared JSON kind")?
+        require(!inputs.any { prev => same_input(prev, input) }, "Duplicate example input")?
+        examples.push(Example { input_json: input.encode(), output_json: output.encode(), explanation: e.explanation.clone() })
+        inputs.push(move input)
+    }
+    let budget: u64 = if goal.compact_presentation { 220 } else { 360 }
+    require(words <= budget, "Learner-facing prose exceeds the reading budget. Shorten it without removing the contract.")?
+    let visible_tests = examples[0].assertion(profile.language)
+    let r = Rep {
+        version: 2, language: profile.language, minutes: profile.minutes, mode: goal.mode,
+        skill: goal.skill.clone(), difficulty: .Some(goal.difficulty), topic: .Some(g.topic.clone()),
+        title: g.title.clone(), family: g.family.clone(), brief: teaching_text(g.brief, profile.language, goal.mode),
+        requirements: g.requirements.clone(), starter: g.starter.clone(), visible_tests: move visible_tests,
+        examples: move examples, checks: move checks, hints: move hints, reference: g.reference.clone(),
+        reference_tests: g.reference_tests.clone(), mutants: g.mutants.clone(), explanation: g.explanation.clone(),
+    }
+    r.validate()?
+    r
+}

@@ -1,0 +1,32 @@
+namespace spar
+
+test "all bundled reps round trip through the stored contract" {
+    let languages: Vec<Language> = [.Python, .Typescript]
+    let modes: Vec<Mode> = [.Build, .Debug, .Test]
+    for language in languages {
+        for mode in modes {
+            let r = bundled(language, mode)
+            let json = std.json.encode(r)
+            let decoded = std.json.decode<Rep>(json)?
+            decoded.validate()?
+            assert decoded.language == language && decoded.mode == mode
+            assert decoded.checks[0].name.is_none()
+            assert decoded.difficulty.is_none()
+            assert decoded.examples[0].assertion(language).contains("solve(")
+            assert decoded.checks[0].label(0) == "R1 · check 1"
+        }
+    }
+}
+
+test "stored exercises reject commands, unknown versions and oversized source" {
+    let r = bundled(.Python, .Build)
+    let json = std.json.encode(r)
+    let extra = r#"{"command":"unexpected","#
+    extra.push(json[1..json.len()])
+    assert (try std.json.decode<Rep>(extra)).is_err()
+    r.version = 3
+    assert (try r.validate()).is_err()
+    r.version = 2
+    r.reference = std.text.repeat("x", 8001)
+    assert (try r.validate()).is_err()
+}

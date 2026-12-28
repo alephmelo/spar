@@ -1,0 +1,43 @@
+namespace spar
+
+priv fn sample_profile(language: Language) -> Profile {
+    Profile { name: language.label(), language, minutes: 5, experience: "Rusty", interests: ["Backend"] }
+}
+
+test "all practice durations and skills schedule three distinct eligible categories" {
+    let rng = std.rand.seeded(123)
+    let recent: Vec<Rep> = [bundled(.Python, .Debug), bundled(.Python, .Build)]
+    assert catalog().len() == 33
+    assert categories(catalog()).len() == 10
+    for stage in milestones() {
+        for skill in skills() {
+            for minutes in 1..=15 {
+                let picks = shortlist(skill, minutes, stage.level, recent, mut rng)
+                assert picks.len() == 3 && categories(picks).len() == 3
+                for t in picks {
+                    assert t.min_minutes <= minutes && (skill == "testing" || t.skills.contains(skill))
+                    assert t.id != "cache-expiry" && t.category != "application-logic"
+                }
+            }
+        }
+    }
+}
+
+test "assisted practice, feedback, and queued packages affect different decisions" {
+    let p = sample_profile(.Python)
+    let recent: Vec<Rep> = [bundled(.Python, .Debug), bundled(.Python, .Debug)]
+    let history: Vec<Observation> = [
+        Observation { skill: "testing", outcome: "broken", family: "report", mode: .Test, assisted: true },
+        Observation { skill: "collections", outcome: "passed", family: "lookup", mode: .Build, assisted: true },
+    ]
+    let rng = std.rand.seeded(7)
+    let goal = objective(p, history, .Easy)
+    assert goal.skill == "collections" && goal.recent_feedback.len() == 1
+    let fresh = objective(p, [], .Easy)
+    vary(mut fresh, p, recent, mut rng)
+    assert fresh.mode == .Build && fresh.topic_candidates.len() == 3
+    history.push(history[1].clone())
+    history.push(history[1].clone())
+    let due = objective(p, history, .Medium)
+    assert due.skill == "testing" && due.mode == .Test
+}

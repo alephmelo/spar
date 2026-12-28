@@ -1,0 +1,131 @@
+namespace spar
+
+test "Docker and Apple commands mount one read-only snapshot with fixed isolation" {
+    let engines: Vec<Engine> = [.Apple, .Docker]
+    for e in engines {
+        let args = container_args(e, "/tmp/spar exercise", .Typescript, "spar-test")
+        for flag in ["--network=none", "--read-only", "--cap-drop=ALL", "--user=65534:65534",
+                     "--ulimit=nofile=64:64", "type=bind,source=/tmp/spar exercise,target=/rep,readonly"] {
+            assert args.contains(flag)
+        }
+        assert !args.any { s => has_any(s, ["HOME", "API_KEY", "docker.sock"]) }
+        if e == .Apple {
+            assert args.contains("--no-dns") && args.contains("--ulimit=nproc=32:32")
+            assert std.text.join(args, " ").contains("/bin/busybox setpriv --nnp node")
+            assert !args.contains("--pull=never")
+        } else {
+            assert args.contains("--pull=never") && args.contains("--security-opt=no-new-privileges")
+            assert args.contains("--pids-limit=32") && args.contains("--memory=128m")
+        }
+    }
+}
+
+@tag("container")
+@timeout(ms: 60000)
+test "real container enforces OS isolation" {
+    provide { std.sys.Host } {
+        let job = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move job)
+        let e = engine()?
+        available(e, .Python, job)?
+        let scripts: Vec<Script> = [Script { name: "OS isolation", code: r#"
+import os, pathlib, resource
+assert os.getuid() == 65534
+assert os.uname().sysname == 'Linux'
+status = pathlib.Path('/proc/self/status').read_text()
+assert 'NoNewPrivs:\t1' in status
+assert 'CapEff:\t0000000000000000' in status
+assert set(os.listdir('/sys/class/net')) == {'lo'}
+assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 64
+assert not any(k in os.environ for k in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'SSH_AUTH_SOCK'))
+assert not os.path.exists('/Users')
+for path in ('/rep/solution.py', '/etc/spar-write-probe'):
+    try:
+        with open(path, 'w') as file:
+            file.write('should not be writable')
+    except OSError:
+        pass
+    else:
+        assert False, path + ' was writable'
+pathlib.Path('/tmp/spar-probe').write_text('temporary writes are allowed')
+assert solve(1) == 1
+"# }]
+        let result = evaluate(e, .Python, "def solve(value): return value", scripts, job)?
+        if !result.passed() { std.sys.Stdio.eprintln(result.checks[0].detail) }
+        assert result.passed()
+    }
+}
+
+@tag("container")
+@timeout(ms: 600000)
+test "all six bundled reps pass admission and distinguish correct work from starters" {
+    provide { std.sys.Host } {
+        let job = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move job)
+        let e = engine()?
+        let languages: Vec<Language> = [.Python, .Typescript]
+        let modes: Vec<Mode> = [.Build, .Debug, .Test]
+        for l in languages {
+            available(e, l, job)?
+            for mode in modes {
+                let r = bundled(l, mode)
+                validate_exercise(e, r, job)?
+                assert assess(e, r, r.reference, r.reference_tests, job)?.passed()
+                assert !assess(e, r, r.starter, r.visible_tests, job)?.passed()
+            }
+        }
+    }
+}
+
+@tag("container")
+@timeout(ms: 40000)
+test "cancelling an infinite loop reaps the process group and container" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let job = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move job)
+        let e = engine()?
+        let begin = std.perf.now_ns()
+        let name = "spar-${new_id()?}"
+        scope {
+            let watcher = fork {
+                provide { std.sys.Env.Snapshot } {
+                    let started = false
+                    while std.perf.now_ns() - begin < 15 * SECOND && !job.is_closed() {
+                        if (try container_present(e, name, false)) is .Ok(true) { started = true; break }
+                    }
+                    std.sync.Channel.close(job)
+                    started
+                }
+            }
+            let scripts: Vec<Script> = [Script { name: "Loop", code: "solve(1)" }]
+            let answer = try run_snapshot(e, .Python, "def solve(value):\n    while True: pass", scripts, job, 30, name)
+            std.sync.Channel.close(job)
+            assert std.tasks.Task.join_ok(move watcher)
+            let .Err(error) = answer else { assert false; return }
+            assert error.message == "Cancelled"
+            assert !container_present(e, name, true)?
+            assert std.perf.now_ns() - begin < 25 * SECOND
+        }
+    }
+}
+
+@tag("container")
+@timeout(ms: 180000)
+test "runtime errors cannot admit a broken starter or give credit for catching a bug" {
+    provide { std.sys.Host } {
+        let job = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move job)
+        let e = engine()?
+        let debug = bundled(.Python, .Debug)
+        debug.starter = "def solve(value): raise RuntimeError('broken starter')"
+        let .Err(error) = try validate_exercise(e, debug, job) else { assert false; return }
+        assert error.message.contains("Starter must fail an assertion")
+
+        let writing = bundled(.Typescript, .Test)
+        writing.mutants[0].code = "export function solve(value: any) { throw new Error('hidden failure'); }"
+        let result = assess(e, writing, writing.reference, writing.reference_tests, job)?
+        assert !result.passed() && result.checks[0].status == "passed"
+        assert result.checks[1].status == "failed"
+        assert result.checks.all { c => c.detail.is_empty() && c.stdout.is_empty() && c.stderr.is_empty() }
+    }
+}

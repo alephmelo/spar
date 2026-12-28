@@ -1,0 +1,67 @@
+/// Independent passes advance milestones. A session override only affects
+/// newly generated exercises and never changes the rating of a stored rep.
+namespace spar
+
+pub fn Difficulty.label(d: Difficulty) -> str {
+    match d { .Easy => "Easy", .Medium => "Medium", .Hard => "Hard" }
+}
+
+pub fn Difficulty.stage(d: Difficulty) -> str {
+    match d { .Easy => "Foundations", .Medium => "Patterns", .Hard => "Challenges" }
+}
+
+pub fn Difficulty.guidance(d: Difficulty) -> str {
+    match d {
+        .Easy => "One direct operation and one main rule on flat data. Familiar control flow, small inputs, explicit edge behavior. Avoid interacting policies or requiring discovery of an unfamiliar algorithm. Keep scaffolding generous in Debug/Test. Build remains a stub."
+        .Medium => "One recognizable pattern with two interacting behaviors, such as ordering plus duplicates or parsing plus rejection. Require a little reasoning while keeping data small and the contract concise. Scaffold unfamiliar traversal machinery."
+        .Hard => "A focused challenge requiring an invariant, an algorithm choice, or two to three interacting rules. Less scaffolding for the core decision. Keep the requested duration. A five-minute challenge should be a subtle small implementation."
+    }
+}
+
+pub struct Milestone {
+    pub level: Difficulty
+    pub completed: Set<str> = Set.new()
+    pub topics: Set<str> = Set.new()
+    pub modes: Vec<Mode> = []
+}
+
+pub fn Milestone.reached(m: Milestone) -> bool {
+    m.completed.len() >= 6 && m.topics.len() >= 3 && m.modes.len() >= 2
+}
+
+priv fn milestones() -> Vec<Milestone> {
+    [Milestone { level: .Easy }, Milestone { level: .Medium }, Milestone { level: .Hard }]
+}
+
+priv fn record_progress(mut levels: Vec<Milestone>, rep_id: str, rep: Rep) {
+    let .Some(level) = rep.difficulty else { return }
+    let .Some(id) = rep.topic else { return }
+    for m in mut levels {
+        if m.level == level {
+            let _ = m.completed.insert(rep_id.clone())
+            let _ = m.topics.insert(id.clone())
+            if !m.modes.contains(rep.mode) { m.modes.push(rep.mode) }
+            return
+        }
+    }
+}
+
+priv fn recommended(levels: Vec<Milestone>) -> Difficulty {
+    for m in levels {
+        if !m.reached() { return m.level }
+    }
+    .Hard
+}
+
+priv fn describe_path(levels: Vec<Milestone>) -> str {
+    let next = recommended(levels)
+    let text = "Foundations → Patterns → Challenges\n"
+    for i in 0..levels.len() {
+        let m = levels[i]
+        let mark = if m.reached() { "✓" } else if m.level == next { "→" } else { "·" }
+        text.push("\n$mark L${i + 1} ${m.level.stage()} · ${m.level.label()}\n")
+        text.push("  ${m.completed.len()}/6 reps · ${m.topics.len()}/3 topics · ${m.modes.len()}/2 modes\n")
+    }
+    text.push("\nEach milestone takes 6 distinct reps passed independently across 3 topics and 2 modes. Replays count once. Assisted and older unrated reps stay in history.\n")
+    text
+}

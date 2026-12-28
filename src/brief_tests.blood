@@ -1,0 +1,35 @@
+namespace spar
+
+test "read-only examples adapt to width without changing the JSON or leaking hints" {
+    let r = bundled(.Python, .Debug)
+    let session = Session { rep: r.clone(), attempt: Attempt { id: "", rep_id: "", profile: "", code: r.starter.clone() } }
+    let a = Article {}
+    a.set(brief(session))
+    a.layout(80, .Python, true)
+    let wide = a.rows.len()
+    a.layout(32, .Python, true)
+    assert a.rows.len() > wide
+    assert a.source.starts_with("A cache entry") && !a.source.contains(r.hints[0]) && !a.source.contains(r.reference)
+    let json = std.json.Value.parse(r.examples[0].input_json)?
+    let text = format_value(json, 50, 0, 0)
+    assert text.contains("\n") && text.contains(r#"{"key": "tea", "created": 10, "ttl": 5}"#)
+    assert std.json.Value.parse(text)? == json
+    a.set("Use `solve(x)` or ``a`b``.\n```py\nprint(42)\n```")
+    a.layout(80, .Python, true)
+    assert a.rows.len() == 2
+}
+
+test "feedback orders failures first, links requirements and removes terminal controls from output" {
+    let r = bundled(.Typescript, .Debug)
+    let session = Session { rep: r.clone(), attempt: Attempt { id: "", rep_id: "", profile: "", code: r.starter.clone() } }
+    let result = Evaluation { checks: [
+        CheckResult { name: "R1 · ordering", status: "passed" },
+        CheckResult { name: "R2 · expiry", status: "failed", stdout: "\x1b[31mred\x1b[0m", detail: "Not equal" },
+    ] }
+    let (results, output) = feedback(session, result, true)
+    assert results.starts_with("Previous run") && results.find("expiry")? < results.find("ordering")?
+    assert results.contains(r.requirements[1].description)
+    let a = Article {}
+    a.set(output)
+    assert a.source.contains("red") && a.source.contains("Not equal") && !a.source.contains("[31m")
+}

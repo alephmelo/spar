@@ -1,0 +1,255 @@
+/// The stored format is shared with earlier Spar releases. New provider
+/// responses have a separate, stricter contract in generation.blood.
+namespace spar
+
+@derive(std.Show)
+pub struct Error {
+    pub message: str
+    pub retryable: bool = true
+}
+
+priv fn problem(move message: str) -> Error { Error { message: move message } }
+priv fn stop(move message: str) -> Error { Error { message: move message, retryable: false } }
+
+priv fn require(condition: bool, message: str) fails { Error } {
+    if !condition { fail problem(message.clone()) }
+}
+
+priv fn new_id() -> str needs { std.sys.Random } fails { Error } {
+    let id = std.Uuid.v4() catch { e => fail stop("Could not generate an ID ($e)") }
+    id.text()
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Language { Python, Typescript }
+
+pub fn Language.label(l: Language) -> str {
+    match l { .Python => "Python", .Typescript => "TypeScript" }
+}
+
+pub fn Language.extension(l: Language) -> str {
+    match l { .Python => "py", .Typescript => "ts" }
+}
+
+pub fn Language.image(l: Language) -> str {
+    match l { .Python => "python:3.13-alpine", .Typescript => "node:24-alpine" }
+}
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Mode { Build, Debug, Test }
+
+pub fn Mode.task(m: Mode) -> str {
+    match m {
+        .Build => "Build: implement"
+        .Debug => "Debug: fix a bug"
+        .Test => "Test: write tests"
+    }
+}
+
+pub fn Mode.starting_point(m: Mode) -> str {
+    match m {
+        .Build => "You get a function stub. Implement the required behavior. The starter is expected to fail checks."
+        .Debug => "You get an implementation with one intentional bug. It may already pass some checks. Fix it and add a regression test."
+        .Test => "You get a correct, read-only implementation. Write tests that pass it and catch the hidden buggy versions."
+    }
+}
+
+@derive(std.Json)
+pub struct Profile {
+    pub name: str
+    pub language: Language
+    pub experience: str
+    pub interests: Vec<str>
+    pub minutes: u64
+}
+
+pub fn Profile.validate(p: Profile) fails { Error } {
+    require(single_line(p.name, 80), "Profile name must be 1–80 bytes on one line")?
+    require(p.minutes >= 1 && p.minutes <= 15, "Session length must be 1–15 minutes")?
+    require(single_line(p.experience, 300), "Invalid experience")?
+    require(!p.interests.is_empty() && p.interests.len() <= 8, "Choose 1–8 short interests")?
+    for interest in p.interests {
+        require(single_line(interest, 80), "Choose 1–8 short interests")?
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Requirement { pub id: str, pub description: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Check {
+    pub requirement: str
+    @std.Json(omit_empty) pub name: Option<str> = .None
+    pub code: str
+}
+
+pub fn Check.label(c: Check, index: u64) -> str {
+    let name = c.name ?? "check ${index + 1}"
+    "${c.requirement} · $name"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Mutant { pub requirement: str, pub code: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Example {
+    pub input_json: str
+    pub output_json: str
+    pub explanation: str
+}
+
+// JSON strings are encoded a second time for the language literal. Python's
+// default comparison would treat booleans and numbers as interchangeable.
+pub fn Example.assertion(e: Example, language: Language) -> str {
+    let input = std.json.encode(e.input_json)
+    let output = std.json.encode(e.output_json)
+    match language {
+        .Python => "$JSON_EQUAL\nassert _spar_json_equal(solve(json.loads($input)), json.loads($output))"
+        .Typescript => "assert.deepEqual(solve(JSON.parse($input)), JSON.parse($output));"
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Design { pub shape: str, pub scenario: str }
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Difficulty { Easy, Medium, Hard }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rep {
+    pub version: u64
+    pub title: str
+    pub language: Language
+    pub mode: Mode
+    pub skill: str
+    pub family: str
+    pub minutes: u64
+    pub brief: str
+    pub requirements: Vec<Requirement>
+    pub starter: str
+    pub visible_tests: str
+    @std.Json(default) pub examples: Vec<Example>
+    pub checks: Vec<Check>
+    pub hints: Vec<str>
+    pub reference: str
+    pub reference_tests: str
+    pub mutants: Vec<Mutant>
+    pub explanation: str
+    @std.Json(omit_empty) pub design: Option<Design> = .None
+    @std.Json(omit_empty) pub topic: Option<str> = .None
+    @std.Json(omit_empty) pub difficulty: Option<Difficulty> = .None
+}
+
+priv fn single_line(s: str, limit: u64) -> bool {
+    !s.trim().is_empty() && s.len() <= limit && !terminal.has_term_hazard(s) && !s.contains("\n") && !s.contains("\t")
+}
+
+priv fn valid_source(s: str) -> bool {
+    !s.trim().is_empty() && s.len() <= 8000 && s.lines().len() <= 100
+}
+
+priv fn skills() -> Vec<str> {
+    ["boundaries", "collections", "transformations", "error-handling", "testing"]
+}
+
+priv fn example_value(s: str) -> std.json.Value fails { Error } {
+    require(s.len() <= 2000, "Example exceeds size limit")?
+    std.json.Value.parse(s) catch { _ => fail problem("Invalid example JSON") }
+}
+
+pub fn Rep.validate(r: Rep) fails { Error } {
+    require(r.version == 1 || r.version == 2, "Unsupported rep format")?
+    require(r.examples.len() <= 3 && (r.version == 1 || !r.examples.is_empty()), "Expected 1–3 examples for format v2")?
+    for e in r.examples {
+        require(e.explanation.len() <= 1000, "Example exceeds size limit")?
+        let _ = example_value(e.input_json)?
+        let _ = example_value(e.output_json)?
+    }
+    require(std.json.encode(r).len() <= 64000, "Rep exceeds 64 KB")?
+    require(single_line(r.title, 100), "Invalid title")?
+    require(r.minutes >= 1 && r.minutes <= 15, "Rep duration must be 1–15 minutes")?
+    require(!r.brief.trim().is_empty() && !r.explanation.trim().is_empty(), "Missing teaching material")?
+    require(skills().contains(r.skill), "Unsupported skill")?
+    require(single_line(r.family, 80), "Invalid family")?
+    require(!r.requirements.is_empty() && r.requirements.len() <= 6, "Expected 1–6 requirements")?
+    require(!r.checks.is_empty() && r.checks.len() <= 10, "Expected 1–10 checks")?
+    require(!r.mutants.is_empty() && r.mutants.len() <= 3, "Expected 1–3 negative implementations")?
+    require(r.hints.len() >= 2 && r.hints.len() <= 4, "Expected 2–4 progressive hints")?
+    require(valid_source(r.starter) && valid_source(r.reference) && valid_source(r.visible_tests) && valid_source(r.reference_tests),
+        "Source must be nonempty and at most 100 lines / 8 KB")?
+    let ids: Vec<str> = []
+    for req in r.requirements {
+        require(!req.id.is_empty() && !req.description.is_empty(), "Empty requirement")?
+        require(!ids.contains(req.id), "Duplicate requirement IDs")?
+        ids.push(req.id.clone())
+        require(r.checks.any { c => c.requirement == req.id }, "Requirement has no check")?
+    }
+    let names: Vec<str> = []
+    for check in r.checks {
+        if check.name is .Some(name) {
+            let key = std.text.lower(name.trim())
+            require(single_line(name, 100) && !names.contains(key), "Check names must be unique, nonempty single lines of at most 100 bytes")?
+            names.push(move key)
+        }
+        require(ids.contains(check.requirement) && !check.code.trim().is_empty() && check.code.len() <= 8000, "Invalid check")?
+    }
+    for mutant in r.mutants {
+        require(ids.contains(mutant.requirement) && !mutant.code.trim().is_empty() && mutant.code.len() <= 8000, "Invalid mutant")?
+    }
+}
+
+@derive(std.Json)
+pub struct Attempt {
+    pub id: str
+    pub rep_id: str
+    pub profile: str
+    pub code: str
+    pub tests: str = ""
+    pub hints: u64 = 0
+    pub viewed_solution: bool = false
+    pub active_seconds: u64 = 0
+    pub outcome: str = "in-progress"
+}
+
+pub fn Attempt.assistance(a: Attempt) -> str {
+    if a.viewed_solution { "Viewed solution" }
+    else if a.hints > 0 { "Used hints" }
+    else { "Independent" }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Settings {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+}
+
+pub fn Settings.validate(s: Settings) fails { Error } {
+    if s.model is .Some(model) {
+        let valid = !model.is_empty() && model.len() <= 128 && std.text.is_ascii_alnum(model.byte(0))
+        for i in 0..model.len() {
+            let b = model.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '.' && b != '_' && b != '/' && b != ':' { valid = false }
+        }
+        require(valid, "Use a model ID of 1–128 characters from the Codex model picker")?
+    }
+    if s.effort is .Some(effort) {
+        let choices: Vec<str> = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        require(choices.contains(effort), "Effort must be ${std.text.join(choices, ", ")}, or default")?
+    }
+}
+
+pub fn Settings.summary(s: Settings) -> str {
+    let model = s.model ?? "Codex default"
+    let effort = s.effort ?? "model default"
+    "model: $model · effort: $effort"
+}

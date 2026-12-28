@@ -1,0 +1,14 @@
+namespace spar
+
+test "Spar parses profile flags, shared settings, and practice commands" {
+    let args = cli.parse<Options>(["init", "--language", "python", "--name", "practice",
+        "--minutes", "10", "--focus", "backend,testing", "--data-dir", "/tmp/spar"])?
+    let .Init(form) = args.action else { assert false; return }
+    assert form.language == .Some("python") && form.focus.len() == 2 && form.minutes == .Some(10)
+    assert args.data_dir.is_some()
+    let base = cli.parse<Options>([])?
+    assert base.action is .Practice
+    let prep = cli.parse<Options>(["--data-dir", "/tmp/spar", "prepare", "--offline", "--count", "3"])?
+    assert prep.action is .Prepare { count, offline } && count == 3 && offline
+    assert (try cli.parse<Options>(["init", "--typo"])).is_err()
+}

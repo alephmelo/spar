@@ -1,0 +1,16 @@
+namespace spar
+
+test "a child receives only explicit inputs, both pipes drain, and deadlines retain diagnostics" {
+    provide { std.sys.Host } {
+        let job = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move job)
+        let cat = command("/bin/sh", ["-c", "cat; echo error >&2"], 3)
+        let output = run_process(cat, "hello", job)?
+        assert output.success && output.stdout == "hello" && output.stderr == "error\n"
+        let slow = command("/bin/sh", ["-c", "echo started; sleep 6"], 1)
+        let timeout = run_process(slow, b"", job)?
+        assert timeout.timed_out && timeout.stdout == "started\n"
+        std.sync.Channel.close(job)
+        assert (try run_process(cat, b"", job)).is_err()
+    }
+}

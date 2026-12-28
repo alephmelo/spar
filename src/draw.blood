@@ -1,0 +1,226 @@
+namespace spar
+
+priv fn gray(c: u8) -> terminal.Color { .Rgb { r: c, g: c, b: c } }
+
+priv fn ink(c: u8) -> terminal.Style {
+    terminal.Style { fg: gray(c), bg: gray(0), attr: terminal.ATTR_NONE }
+}
+
+priv fn bold(c: u8) -> terminal.Style {
+    terminal.Style { fg: gray(c), bg: gray(0), attr: terminal.ATTR_BOLD }
+}
+
+priv fn selected() -> terminal.Style {
+    terminal.Style { fg: gray(0), bg: gray(223), attr: terminal.ATTR_NONE }
+}
+
+priv fn syntax_style(t: syntax.Tone) -> terminal.Style {
+    match t {
+        .Keyword | .Info => bold(255)
+        .Function | .Constant | .Type | .Number => ink(253)
+        .StringLit => ink(202)
+        .Punctuation | .Operator => ink(174)
+        .Comment => terminal.Style { fg: gray(170), bg: gray(0), attr: terminal.ATTR_ITALIC }
+        _ => ink(227)
+    }
+}
+
+priv fn label(mut g: terminal.Grid, x: u64, y: u64, width: u64, text: str, style: terminal.Style) {
+    let _ = terminal.put_str_fit(mut g, x, y, width, text, style, .Right)
+}
+
+priv fn right_label(mut g: terminal.Grid, right: u64, y: u64, width: u64, text: str, style: terminal.Style) {
+    let len = std.num.min(width, std.text.str_width(text))
+    label(mut g, remaining(right, len), y, len, text, style)
+}
+
+priv fn panel(mut g: terminal.Grid, a: ui.tokens.Area, title: str, focus: bool) {
+    terminal.draw_box(mut g, a, .Rounded, if focus { ink(255) } else { ink(96) })
+    label(mut g, a.x.to_u64() + 2, a.y.to_u64(), remaining(a.w.to_u64(), 4), " $title ", if focus { bold(255) } else { bold(192) })
+}
+
+priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, lang: Language,
+    title: str, focus: bool, markup: bool) {
+    if a.is_empty() { return }
+    panel(mut g, a, title, focus)
+    let inner = a.inset(1, 1)
+    let height = inner.h.to_u64()
+    doc.layout(inner.w.to_u64(), lang, markup)
+    let total = doc.rows.len()
+    doc.top = std.num.min(doc.top, remaining(total, height))
+    let end = std.num.min(doc.top + height, total)
+    for i in doc.top..end {
+        let x = inner.x.to_u64()
+        let y = inner.y.to_u64() + i - doc.top
+        for part in doc.rows[i].pieces {
+            x = terminal.put_str_clipped(mut g, x, y, remaining(inner.right(), x), part.text, syntax_style(part.tone))
+        }
+    }
+    if total > height {
+        let info = " ${doc.top + 1}–$end/$total "
+        right_label(mut g, a.right() - 2, a.bottom() - 1, remaining(a.w.to_u64(), 4), info, ink(171))
+    }
+}
+
+// Split syntax runs only at selection boundaries. The same byte positions
+// drive drawing, hit-testing, wrapping, and the terminal cursor.
+priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y: u64, right: u64) {
+    let s = e.doc.text()
+    let x = left
+    let at = r.start
+    let token = r.first_token
+    while at < r.end && x < right {
+        while token < e.tokens.len() && e.tokens[token].end <= at { token += 1 }
+        let end = r.end
+        let style = ink(224)
+        if token < e.tokens.len() {
+            let span = e.tokens[token]
+            if span.start > at { end = std.num.min(end, span.start) }
+            else { end = std.num.min(end, span.end); style = syntax_style(span.tone) }
+        }
+        if at < e.selection.start() { end = std.num.min(end, e.selection.start()) }
+        else if at < e.selection.end() { end = std.num.min(end, e.selection.end()); style = selected() }
+        let run: view str = s[at..end]
+        if terminal.has_term_hazard(run) {
+            let clean = terminal.sanitize(run.to_owned().replace("\t", "    "))
+            x = terminal.put_str_clipped(mut g, x, y, right - x, clean, style)
+        } else {
+            x = terminal.put_str_range(mut g, x, y, right - x, s, at, end, style)
+        }
+        at = end
+    }
+}
+
+priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, title: str, focus: bool,
+    cursor: bool, locked: bool, placeholder: str) {
+    let width = a.w.to_u64()
+    let height = a.h.to_u64() - 2
+    let gutter_size = gutter(e)
+    let left = a.x.to_u64() + 1 + gutter_size
+    let right = a.right() - 1
+    let state = if e.dirty() { "● unsaved" } else if locked { "read-only" } else { "saved" }
+    panel(mut g, a, title, focus)
+    right_label(mut g, right - 1, a.y.to_u64(), remaining(width, std.text.str_width(title) + 6), " $state ", ink(193))
+    e.layout(right - left - 1)
+    e.ensure_visible(height)
+    let row = e.cursor_row()
+    let caret = e.selection.caret
+    let line = e.rows[row].number
+    let col = cell_width(e.doc.text(), line_start(e.doc.text(), caret), caret) + 1
+    right_label(mut g, right - 1, a.bottom() - 1, width - 4, " $line:$col ", ink(172))
+    for i in e.top..std.num.min(e.rows.len(), e.top + height) {
+        let r = e.rows[i]
+        let y = a.y.to_u64() + 1 + i - e.top
+        if !r.continued {
+            right_label(mut g, left - 1, y, gutter_size - 1, "${r.number}", ink(if i == row { 211 } else { 136 }))
+        }
+        draw_code_row(mut g, e, r, left, y, right)
+        if e.doc.len() == 0 { label(mut g, left, y, right - left, placeholder, ink(158)) }
+        if cursor && i == row {
+            let x = left + cell_width(e.doc.text(), r.start, caret)
+            terminal.set_cursor(mut g, std.num.min(x, right - 1), y, true)
+        }
+    }
+}
+
+priv fn draw_header(mut g: terminal.Grid, w: Workspace) {
+    let wide = g.cols >= 100
+    let left = if wide { g.cols - 25 } else { g.cols - 1 }
+    let title = "MAKE ROOM FOR YOUR NEXT REP"
+    let meta = "${w.launch.profile.language.label()} · ${w.launch.profile.name}"
+    let assist = "No active rep"
+    if w.session is .Some(s) {
+        let r = s.rep
+        title = std.text.upper(r.title)
+        let sec = w.active / SECOND
+        let pad = if sec % 60 < 10 { "0" } else { "" }
+        let level = if r.difficulty is .Some(d) { " · ${d.label()}" } else { "" }
+        meta = "${r.language.label()} · ${r.mode.task()}$level · ~${r.minutes} min    ${sec / 60}m $pad${sec % 60}s active"
+        assist = s.attempt.assistance()
+    }
+    label(mut g, 1, 0, 6, " spar ", selected())
+    label(mut g, 9, 0, left - 9, terminal.sanitize(title), bold(255))
+    label(mut g, 2, 1, left - 2, terminal.sanitize(meta), ink(192))
+    if wide {
+        let name = if w.launch.demo { "PREVIEW" } else { w.launch.profile.name.clone() }
+        right_label(mut g, g.cols - 2, 0, 22, terminal.sanitize(name), ink(185))
+        right_label(mut g, g.cols - 2, 1, 22, assist, ink(238))
+    }
+}
+
+priv fn draw_footer(mut g: terminal.Grid, w: Workspace) {
+    let cols = g.cols
+    let y = g.rows - 3
+    let dirty = w.code.dirty() || w.tests.dirty()
+    let save = if w.session.is_none() { "No active rep" } else if dirty { "● Unsaved edits" } else { "✓ Saved locally" }
+    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    let prefix = if w.busy { spinner[(w.tick / 100_000_000) % 10].clone() } else if w.detail == .Failure { "!" } else { "·" }
+    label(mut g, 2, y, cols - 22, "$prefix ${w.status}", ink(197))
+    right_label(mut g, cols - 2, y, 17, save, ink(230))
+    let controls = if w.busy { "Esc cancel    Ctrl+Q save and quit" }
+        else if cols >= 100 { "F5 run    F2 hint    Ctrl+F find    F3 editor    F6 next    F10 help    Ctrl+Q quit" }
+        else { "F5 run   F2 hint   Ctrl+F find   F6 next   F10 help   Ctrl+Q quit" }
+    label(mut g, 2, y + 1, cols - 3, controls, bold(240))
+    label(mut g, 2, y + 2, cols - 3, "Alt+1–4 focus    Alt+O output    Alt+↑/↓ scroll brief", ink(177))
+}
+
+priv fn draw_modal(mut g: terminal.Grid, mut w: Workspace) {
+    if w.modal == .None { return }
+    terminal.hide_cursor(mut g)
+    let width = std.num.min(70, g.cols - 6)
+    let height = if w.modal == .Help { std.num.min(g.rows - 2, 25) } else { 5 }
+    let x = (g.cols - width) / 2
+    let y = (g.rows - height) / 2
+    let box = rect(x, y, width, height)
+    terminal.clear_rect(mut g, box, ink(230))
+    if w.modal == .Help {
+        draw_article(mut g, mut w.help, box, w.launch.profile.language, "Keyboard guide · ↑/↓ scroll · Esc close", true, true)
+        return
+    }
+    let (title, line1, line2) = match w.modal {
+        .Find => ("Find · Enter next · Esc close", ui.tokens.fit(w.search, width - 6, .Left), w.status.clone())
+        .Solution => ("Reveal solution?", "This records assistance on an unfinished rep.", "Enter reveal    Esc cancel")
+        .Replace => ("Replace this rep?", "1 too large    2 unclear    3 broken", "Record feedback and start another rep, or Esc to cancel.")
+        _ => return
+    }
+    panel(mut g, box, title, true)
+    label(mut g, x + 2, y + 1, width - 4, line1, bold(252))
+    label(mut g, x + 2, y + 3, width - 4, line2, ink(194))
+    if w.modal == .Find { terminal.set_cursor(mut g, x + 2 + std.text.str_width(line1), y + 1, true) }
+}
+
+priv fn draw(mut g: terminal.Grid, mut w: Workspace) {
+    terminal.clear(mut g)
+    let cols = g.cols
+    let rows = g.rows
+    terminal.clear_rect(mut g, rect(0, 0, cols, rows), ink(231))
+    terminal.hide_cursor(mut g)
+    w.layout = arrange(cols, rows, w.focus, w.detail)
+    if w.layout.code.is_empty() {
+        label(mut g, 0, 0, cols, "Spar needs a little more room: 68 × 22.", bold(255))
+        label(mut g, 0, 1, cols, "Resize or Ctrl+Q to save and exit.", ink(193))
+        return
+    }
+    draw_header(mut g, w)
+    let l = w.launch.profile.language
+    let ext = l.extension()
+    draw_article(mut g, mut w.brief, w.layout.brief, l, "1 Brief", w.focus == .Brief, true)
+    let typing = !w.busy && !w.done() && w.session.is_some() && w.modal == .None
+    let writable = w.editable(.Code)
+    draw_editor(mut g, mut w.code, w.layout.code, "2 Code · solution.$ext", w.focus == .Code,
+        typing && w.focus == .Code && writable, !writable, "Your next rep’s code will appear here.")
+    let test_hint = if w.session.is_none() { "Tests become editable when a rep is ready." }
+        else if l == .Python { "Write your own tests · assert solve(value) == expected" }
+        else { "Write your own tests · assert.deepEqual(solve(value), expected)" }
+    draw_editor(mut g, mut w.tests, w.layout.tests, "3 Tests · tests.$ext", w.focus == .Tests,
+        typing && w.focus == .Tests, !typing && w.modal == .None, test_hint)
+    let title = match w.detail {
+        .History => "4 History · Esc returns"
+        .Reference => "4 Solution · Esc returns"
+        _ => "4 Results · Alt+4 expand"
+    }
+    draw_article(mut g, mut w.results, w.layout.results, l, title, w.focus == .Results, w.detail == .Reference)
+    draw_article(mut g, mut w.output, w.layout.output, l, "Output · Alt+O expand", w.focus == .Output, false)
+    draw_footer(mut g, w)
+    draw_modal(mut g, mut w)
+}

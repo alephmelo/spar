@@ -1,0 +1,127 @@
+namespace spar
+
+pub struct Batch {
+    pub root: str
+    pub profile: Profile
+    pub count: u64 = 1
+    pub offline: bool = false
+    pub difficulty: Option<Difficulty> = .None
+}
+
+pub enum Work { Prepare(Batch), Assess(Session), Setup }
+pub enum Outcome { Prepared(u64), Graded(Evaluation), Ready }
+
+priv fn candidate(batch: Batch, e: Engine, goal: Objective, settings: Settings, i: u64,
+    rejection: Option<str>, job: std.sync.Channel<str>) -> Rep needs {
+    std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random
+} fails { Error } {
+    let r = if batch.offline {
+        report(job, "Checking bundled exercise")?
+        let modes: Vec<Mode> = [.Debug, .Build, .Test]
+        bundled(batch.profile.language, modes[i % 3])
+    } else {
+        report(job, "Generating exercise · ${settings.summary()} · uses your Codex allowance")?
+        generate(batch.profile, goal, settings, rejection, job)?
+    }
+    report(job, "Checking reference, starter, and negative implementations")?
+    validate_exercise(e, r, job)?
+    check_cancelled(job)?
+    r
+}
+
+priv fn prepare(batch: Batch, e: Engine, job: std.sync.Channel<str>) -> u64 needs {
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random
+} fails { Error } {
+    require(batch.count >= 1 && batch.count <= 5, "Prepare 1–5 reps at a time")?
+    let db = open_db(batch.root)?
+    defer bsqlite.Database.close(move db)
+    let p = batch.profile
+    require(queue(mut db, p.name)?.len() + batch.count <= 5, "Queue has a five-rep limit. Practise a cached rep first.")?
+    available(e, p.language, job)?
+    // Freeze settings for this batch. Never consult Codex when working offline.
+    let settings = if batch.offline { Settings {} } else { generation_settings(mut db)? }
+    let source = if batch.offline { "bundled-v2" } else { "codex-cli; $CONTRACT_VERSION; requested ${settings.summary()}" }
+    let level = batch.difficulty ?? recommended(path_progress(mut db, p.name)?)
+    let prior = observations(history(mut db, p.name)?)
+    let recent = recent_reps(mut db, p.name)?
+    let seed = std.rand.below(0x7fff_ffff_ffff_ffff) catch { _ => fail stop("Could not sample practice topics") }
+    let rng = std.rand.seeded(seed)
+    for i in 0..batch.count {
+        check_cancelled(job)?
+        let goal = objective(p, prior, level)
+        vary(mut goal, p, recent, mut rng)
+        let retry = false
+        let rejection: Option<str> = .None
+        let rep = loop {
+            let result = try candidate(batch, e, goal, settings, i, rejection, job)
+            match move result {
+                .Ok(r) => break move r
+                .Err(err) => {
+                    check_cancelled(job)?
+                    if batch.offline || retry || !err.retryable {
+                        fail stop("Prepared $i rep(s). Could not prepare another. ${err.message}")
+                    }
+                    rejection = .Some(err.message.clone())
+                    retry = true
+                }
+            }
+        }
+        let provenance = "$source; schema-v${rep.version}; ${e.name()} validated"
+        admit(mut db, p, rep, provenance)?
+        // Rotate the remaining requests without recording synthetic attempts.
+        let scheduled = Observation {
+            family: rep.family.clone(), skill: rep.skill.clone(), mode: rep.mode, assisted: false, outcome: "passed",
+        }
+        prior.insert(0, move scheduled) catch { _ => fail stop("Cannot update the practice schedule") }
+        recent.insert(0, move rep) catch { _ => fail stop("Cannot update recent topics") }
+        if recent.len() > 12 { recent.truncate(12) }
+    }
+    batch.count
+}
+
+priv fn perform(work: Work, e: Engine, job: std.sync.Channel<str>) -> Outcome needs {
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random
+} fails { Error } {
+    match work {
+        .Setup => {
+            setup(e, job)?
+            .Ready
+        }
+        .Prepare(batch) => .Prepared(prepare(batch, e, job)?)
+        .Assess(s) => {
+            available(e, s.rep.language, job)?
+            .Graded(assess(e, s.rep, s.attempt.code, s.attempt.tests, job)?)
+        }
+    }
+}
+
+// Both the CLI and the TUI keep their own event loop on the calling thread.
+// Closing the progress channel signals cancellation. Joining waits for
+// cleanup and retrieves the result independently of progress delivery.
+@inline
+priv fn background(work: Work, poll: (std.sync.Channel<str>) -> bool) -> Outcome needs {
+    std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.tasks.Tasks
+} fails { Error } {
+    let e = engine()?
+    let job = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move job)
+    let answer = scope {
+        let task = fork {
+            provide { std.sys.Env.Snapshot } {
+                let result = try perform(work, e, job)
+                std.sync.Channel.close(job)
+                move result
+            }
+        }
+        loop {
+            let done = job.is_closed()
+            if !poll(job) { std.sync.Channel.close(job); break }
+            if done { break }
+        }
+        std.tasks.Task.join_ok(move task)
+    }
+    match move answer {
+        .Ok(result) => move result
+        .Err(error) => fail move error
+    }
+}

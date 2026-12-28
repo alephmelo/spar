@@ -1,0 +1,69 @@
+namespace spar
+
+priv fn fresh_session(mut db: bsqlite.Database, profile: str, rep_id: str, rep: Rep) -> Session needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    let a = Attempt {
+        id: new_id()?, rep_id: rep_id.clone(), profile: profile.clone(), code: rep.starter.clone(),
+    }
+    save_attempt(mut db, a)?
+    Session { rep: rep.clone(), attempt: move a }
+}
+
+priv fn priority(r: Rep, goal: Objective) -> u64 {
+    let score: u64 = 0
+    if r.skill != goal.skill { score += 4 }
+    if r.mode != goal.mode { score += 2 }
+    if goal.avoid_families.contains(r.family) { score += 1 }
+    score
+}
+
+priv fn next_cached(mut db: bsqlite.Database, p: Profile) -> Option<Session> needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    let sessions = history(mut db, p.name)?
+    for s in sessions {
+        if s.attempt.outcome == "in-progress" {
+            let current = s.clone()
+            // Only remove an untouched example seed from legacy drafts.
+            if current.attempt.tests.trim() == current.rep.visible_tests.trim() {
+                current.attempt.tests = ""
+                save_attempt(mut db, current.attempt)?
+            }
+            return .Some(move current)
+        }
+    }
+    let ready = queue(mut db, p.name)?
+    if ready.is_empty() { return .None }
+    let goal = objective(p, observations(sessions), .Easy)
+    let best: u64 = 0
+    for i in 1..ready.len() {
+        if priority(ready[i].rep, goal) < priority(ready[best].rep, goal) { best = i }
+    }
+    .Some(fresh_session(mut db, p.name, ready[best].id, ready[best].rep)?)
+}
+
+priv fn revisit(mut db: bsqlite.Database, p: Profile, id: Option<str>) needs {
+    std.sys.Random, std.sys.Fs, std.sys.Clock
+} fails { Error } {
+    let sessions = history(mut db, p.name)?
+    require(!sessions.any { s => s.attempt.outcome == "in-progress" },
+        "Finish or replace your current rep before revisiting another")?
+    for s in sessions {
+        if s.attempt.outcome == "passed" && (id.is_none() || id == .Some(s.attempt.id.clone())) {
+            let _ = fresh_session(mut db, p.name, s.attempt.rep_id, s.rep)?
+            return
+        }
+    }
+    fail problem("No matching completed attempt in this profile. See `spar history`.")
+}
+
+priv fn describe_history(sessions: Vec<Session>) -> str {
+    if sessions.is_empty() { return "No practice recorded yet.\n" }
+    let out = ""
+    for s in sessions {
+        let a = s.attempt
+        out.push("${s.rep.title} · ${s.rep.skill} · ${a.outcome} · ${a.assistance()} · ${a.active_seconds}s\n  ${a.id}\n")
+    }
+    out
+}

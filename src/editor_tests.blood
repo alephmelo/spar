@@ -1,0 +1,60 @@
+namespace spar
+
+test "editor wraps without modifying source, selects graphemes and supports undo across a paste" {
+    let e = Editor.new("def solve(x):\n    return '🤝🏽界'\n", .Python)
+    e.layout(8)
+    assert e.rows.len() == 6 && e.rows[1].continued && e.rows[5].number == 3
+    assert !e.dirty() && !e.tokens.is_empty()
+    assert e.find("🤝🏽界") && e.selected() == "🤝🏽界"
+    assert e.navigate(terminal.KEY_LEFT, 0, 4)
+    assert e.navigate(terminal.KEY_RIGHT, terminal.MOD_SHIFT, 4)
+    assert e.selected() == "🤝🏽"
+    assert e.insert("x\r\ny")?
+    assert e.doc.text().contains("x\ny界") && e.dirty()
+    assert e.type_key('z', terminal.MOD_CTRL)?
+    assert !e.dirty()
+    assert e.type_key('y', terminal.MOD_CTRL)?
+    assert e.doc.text().contains("x\ny界")
+    e.select_all()
+    assert (try e.insert(std.text.repeat("界", 11000))).is_err()
+    assert e.selected().contains("x\ny界")
+    assert e.insert("if x:")?
+    assert e.type_key(terminal.KEY_ENTER, 0)?
+    assert e.doc.text() == "if x:\n    "
+    assert e.type_key(terminal.KEY_TAB, 0)?
+    assert e.doc.text() == "if x:\n        "
+}
+
+test "mouse placement and vertical motions use wrapped terminal columns" {
+    let e = Editor.new("界abcDEF\nb\ncdefg\n", .Typescript)
+    e.layout(5)
+    e.point(0, 3, false)
+    assert e.selection.caret == 4
+    assert e.navigate(terminal.KEY_DOWN, 0, 4)
+    assert e.selection.caret == 9
+    assert e.navigate(terminal.KEY_DOWN, 0, 4)
+    assert e.selection.caret == 11
+    assert e.navigate(terminal.KEY_DOWN, 0, 4)
+    assert e.selection.caret == 15
+    assert e.find("abc") && e.selected() == "abc"
+    let before = e.selection
+    assert e.find("abc") && e.selection == before
+    e.select_all()
+    assert e.insert("function app() {")?
+    assert e.type_key(terminal.KEY_ENTER, 0)?
+    assert e.doc.text().ends_with("\n  ")
+    assert cell_width("a\tb", 0, 3) == 6
+
+    let wrapped = Editor.new("abcd界efg\n12345\n6\n7\n8\n9\n", .Python)
+    wrapped.layout(5)
+    wrapped.point(1, 5, false)
+    assert wrapped.cursor_row() == 1
+    assert wrapped.navigate(terminal.KEY_UP, 0, 3)
+    assert wrapped.cursor_row() == 0
+    assert wrapped.navigate(terminal.KEY_DOWN, 0, 3)
+    assert wrapped.cursor_row() == 1 && wrapped.selection.caret == "abcd界efg".len()
+    wrapped.scroll(true, 3)
+    assert wrapped.top == 3 && wrapped.cursor_row() == 3
+    wrapped.scroll(false, 3)
+    assert wrapped.top == 0 && wrapped.cursor_row() == 2
+}

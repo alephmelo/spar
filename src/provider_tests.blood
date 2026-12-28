@@ -1,0 +1,105 @@
+namespace spar
+
+// A local stand-in for the Codex process. It responds to the same capability
+// and login probes, records only this disposable profile's requests, and
+// rejects a first candidate so the retry must keep its exact shortlist.
+priv const CODEX_FIXTURE: str = r#"#!/bin/sh
+set -eu
+dir=$(dirname "$0")
+if [ "$1" = login ]; then
+    echo 'Logged in using ChatGPT'
+    exit 0
+fi
+if [ "$2" = --help ]; then
+    echo '--ignore-user-config --skip-git-repo-check --sandbox --ephemeral --json --output-schema --output-last-message --model --config'
+    exit 0
+fi
+test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}${OPENAI_BASE_URL-}${SPAR_SECRET-}"
+printf '%s\n' "$@" > "$dir/flags"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --output-schema) schema=$2; shift ;;
+      --output-last-message) output=$2; shift ;;
+    esac
+    shift
+done
+test "$schema" = "$PWD/rep.schema.json" || test "$(cd "$(dirname "$schema")" && pwd -P)" = "$(pwd -P)"
+if [ -f "$dir/deny" ]; then
+    echo call >> "$dir/denied"
+    echo '{"type":"turn.failed","error":{"message":"quota: HIDDEN DETAIL"}}'
+    exit 1
+fi
+if [ ! -e "$dir/schema" ]; then
+    cat > "$dir/first"
+    cp "$schema" "$dir/schema"
+    echo '{"unknown":"HIDDEN DETAIL"}' > "$output"
+else
+    cat > "$dir/second"
+    cmp "$schema" "$dir/schema"
+    topic=$(awk -F'"' '/^      "enum": / {print $4; exit}' "$schema")
+    test -n "$topic"
+    sed "s/TOPIC_ID/$topic/g" "$dir/rep" > "$output"
+fi
+"#
+
+priv fn mock_generation(root: str) -> Output needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let cmd = std.sys.command(test_binary())
+    cmd.args = ["--data-dir", root.clone(), "prepare", "--difficulty", "hard"]
+    cmd.timeout_ns = 120 * SECOND
+    let env: Vec<str> = [
+        "PATH=$root:$path", "OPENAI_API_KEY=sentinel", "CODEX_API_KEY=sentinel", "OPENAI_BASE_URL=sentinel",
+        "SPAR_SECRET=sentinel", "CODEX_HOME=$root",
+    ]
+    for key in ["HOME", "USER", "TMPDIR", "SPAR_RUNNER", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(move env)
+    let job = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release(move job)
+    run_process(cmd, b"", job)?
+}
+
+priv fn fixture_file(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded(std.path.join(root, name), 100_000)?
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+@tag("container")
+@timeout(ms: 180000)
+test "online preparation sends a scoped request, retries once, and validates before admission" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-provider")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        let _ = cli_ok(root, ["config", "--model", "test-model", "--effort", "high"])?
+        let exe = tmp.join("codex")?
+        std.sys.write_text(exe, CODEX_FIXTURE)?
+        file_mode(exe, 0o700)?
+        std.sys.write_text(tmp.join("rep")?, std.json.encode(sample_candidate("TOPIC_ID")))?
+        let result = mock_generation(root)?
+        if !result.success { std.sys.Stdio.eprintln(result.text()) }
+        assert result.success && result.stdout.contains("1 validated")
+        let flags = fixture_file(root, "flags")?
+        for flag in ["--ignore-user-config", "--sandbox\nread-only", "--ephemeral", "--model\ntest-model",
+                     "--config\nmodel_reasoning_effort=\"high\""] { assert flags.contains(flag) }
+        let first = fixture_file(root, "first")?
+        let retry = fixture_file(root, "second")?
+        assert first.contains(r#""difficulty":"hard""#) && first.contains("My practice")
+        assert !first.contains("HIDDEN DETAIL") && !retry.contains("HIDDEN DETAIL")
+        assert !first.contains("Invalid generation contract") && retry.contains("Invalid generation contract")
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let ready = queue(mut db, "My practice")?
+        assert ready.len() == 1 && ready[0].rep.difficulty == .Some(.Hard)
+        let schema = std.json.Value.parse(fixture_file(root, "schema")?)?
+        let shortlist = schema.get("properties")?.get("topic")?.get("enum")?
+        assert shortlist.len() == 3 && shortlist.at(0)?.as_str() == ready[0].rep.topic
+        std.sys.write_text(tmp.join("deny")?, "deny")?
+        let denied = mock_generation(root)?
+        assert !denied.success && denied.stderr.contains("allowance") && !denied.text().contains("HIDDEN DETAIL")
+        assert fixture_file(root, "denied")? == "call\n"
+        assert queue(mut db, "My practice")?.len() == 1
+    }
+}
