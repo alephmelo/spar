@@ -76,7 +76,7 @@ last version you checked.
 | `F3` | Open the file in `$VISUAL`, `$EDITOR`, or `vi`, in that order. |
 | `F4` | Show the solution and reference tests. Confirm the first reveal during an attempt. |
 | `F7` or `Alt+5` | Show practice history. |
-| `F8` | Replace the exercise and record why. |
+| `F8` | Replace the exercise and record why (`too large`, `unclear`, `broken`, or `too easy`). |
 | `F9` | Generate and queue one exercise with Codex. |
 | `F10` | Show or hide shortcuts. |
 | `Esc` | Close a prompt, return to the previous pane, or cancel a running job. |

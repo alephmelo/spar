@@ -127,5 +127,28 @@ test "runtime errors cannot admit a broken starter or give credit for catching a
         assert !result.passed() && result.checks[0].status == "passed"
         assert result.checks[1].status == "failed"
         assert result.checks.all { c => c.detail.is_empty() && c.stdout.is_empty() && c.stderr.is_empty() }
+
+        // Reference that mutates its input must be rejected at admission even when checks omit a purity assert.
+        let mutating = bundled(.Python, .Build)
+        mutating.checks[0].code = "assert solve({'now': 14, 'entries': [{'key': 'tea', 'created': 10, 'ttl': 5}]}) == ['tea']"
+        mutating.reference = r#"def solve(value):
+    live = [entry["key"] for entry in value["entries"] if value["now"] < entry["created"] + entry["ttl"]]
+    value["entries"].clear()
+    return live
+"#
+        let .Err(mut_err) = try validate_exercise(e, mutating, job) else { assert false; return }
+        assert mut_err.message.contains("mutated its input")
+
+        // Debug starter that fails Example 1 (ordinary case) must be rejected.
+        let broken_ex1 = bundled(.Python, .Debug)
+        broken_ex1.starter = "def solve(value):\n    return []\n"
+        let .Err(ex1_err) = try validate_exercise(e, broken_ex1, job) else { assert false; return }
+        assert ex1_err.message.contains("Example 1")
+
+        // Test mode: every mutant must pass visible examples (not just one of them).
+        let leaky_test = bundled(.Python, .Test)
+        leaky_test.mutants.push(Mutant { requirement: "R1", code: "def solve(value):\n    return []\n" })
+        let .Err(test_err) = try validate_exercise(e, leaky_test, job) else { assert false; return }
+        assert test_err.message.contains("already fails")
     }
 }

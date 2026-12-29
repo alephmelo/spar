@@ -36,20 +36,43 @@ priv fn prepare(batch: Batch, e: Engine, job: std.sync.Channel<str>) -> u64 need
     let db = open_db(batch.root)?
     defer bsqlite.Database.close(move db)
     let p = batch.profile
-    require(queue(mut db, p.name)?.len() + batch.count <= 5, "Queue has a five-rep limit. Practise a cached rep first.")?
+    let existing_queue = queue(mut db, p.name)?
+    require(existing_queue.len() + batch.count <= 5, "Queue has a five-rep limit. Practise a cached rep first.")?
     available(e, p.language, job)?
     // Freeze settings for this batch. Never consult Codex when working offline.
     let settings = if batch.offline { Settings {} } else { generation_settings(mut db)? }
     let source = if batch.offline { "bundled-v2" } else { "codex-cli; $CONTRACT_VERSION; requested ${settings.summary()}" }
-    let level = batch.difficulty ?? recommended(path_progress(mut db, p.name)?)
-    let prior = observations(history(mut db, p.name)?)
+    let levels = path_progress(mut db, p.name)?
+    let level = batch.difficulty ?? recommended(levels)
+    let stage = Milestone { level }
+    for m in levels {
+        if m.level == level { stage = m.clone(); break }
+    }
+    let sessions = history(mut db, p.name)?
+    let prior = observations(sessions)
+    // Treat in-progress and already-queued reps as scheduled work so single
+    // `prepare` or F9 requests rotate skills and modes like a multi-rep batch.
+    for s in sessions {
+        if s.attempt.outcome == "in-progress" {
+            prior.insert(0, Observation {
+                family: s.rep.family.clone(), skill: s.rep.skill.clone(), mode: s.rep.mode,
+                assisted: false, outcome: "passed", topic: s.rep.topic.clone(),
+            }) catch { _ => fail stop("Cannot update the practice schedule") }
+        }
+    }
+    for q in existing_queue {
+        prior.insert(0, Observation {
+            family: q.rep.family.clone(), skill: q.rep.skill.clone(), mode: q.rep.mode,
+            assisted: false, outcome: "passed", topic: q.rep.topic.clone(),
+        }) catch { _ => fail stop("Cannot update the practice schedule") }
+    }
     let recent = recent_reps(mut db, p.name)?
     let seed = std.rand.below(0x7fff_ffff_ffff_ffff) catch { _ => fail stop("Could not sample practice topics") }
     let rng = std.rand.seeded(seed)
     for i in 0..batch.count {
         check_cancelled(job)?
         let goal = objective(p, prior, level)
-        vary(mut goal, p, recent, mut rng)
+        vary(mut goal, p, recent, mut rng, .Some(stage.clone()))
         let retry = false
         let rejection: Option<str> = .None
         let rep = loop {
@@ -61,6 +84,7 @@ priv fn prepare(batch: Batch, e: Engine, job: std.sync.Channel<str>) -> u64 need
                     if batch.offline || retry || !err.retryable {
                         fail stop("Prepared $i rep(s). Could not prepare another. ${err.message}")
                     }
+                    report(job, "Retrying exercise generation after validation check…")?
                     rejection = .Some(err.message.clone())
                     retry = true
                 }
@@ -68,9 +92,15 @@ priv fn prepare(batch: Batch, e: Engine, job: std.sync.Channel<str>) -> u64 need
         }
         let provenance = "$source; schema-v${rep.version}; ${e.name()} validated"
         admit(mut db, p, rep, provenance)?
+        if rep.topic is .Some(id) {
+            let _ = stage.topics.insert(id.clone())
+            let _ = stage.completed.insert("queued-$i")
+            if !stage.modes.contains(rep.mode) { stage.modes.push(rep.mode) }
+        }
         // Rotate the remaining requests without recording synthetic attempts.
         let scheduled = Observation {
-            family: rep.family.clone(), skill: rep.skill.clone(), mode: rep.mode, assisted: false, outcome: "passed",
+            family: rep.family.clone(), skill: rep.skill.clone(), mode: rep.mode,
+            assisted: false, outcome: "passed", topic: rep.topic.clone(),
         }
         prior.insert(0, move scheduled) catch { _ => fail stop("Cannot update the practice schedule") }
         recent.insert(0, move rep) catch { _ => fail stop("Cannot update recent topics") }

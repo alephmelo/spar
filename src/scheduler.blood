@@ -6,10 +6,16 @@ pub struct Observation {
     pub mode: Mode
     pub outcome: str
     pub assisted: bool
+    pub topic: Option<str> = .None
 }
 
 @derive(std.Json)
-pub struct Feedback { pub family: str, pub reason: str }
+pub struct Feedback {
+    pub family: str
+    pub reason: str
+    @std.Json(omit_empty) pub topic: Option<str> = .None
+    @std.Json(omit_empty) pub mode: Option<Mode> = .None
+}
 
 @derive(std.Json)
 pub struct Objective {
@@ -17,18 +23,27 @@ pub struct Objective {
     pub difficulty_guidance: str
     pub skill: str
     pub mode: Mode
+    pub mode_guidance: str
     pub variation: str
     pub avoid_families: Vec<str>
+    pub recent_titles: Vec<str> = []
     pub recent_feedback: Vec<Feedback>
     pub compact_presentation: bool
+    pub max_prose_words: u64
     pub topic_candidates: Vec<Topic> = []
 }
 
 priv fn observation(r: Rep, a: Attempt) -> Observation {
+    let id = previous_topic(r)
     Observation {
         skill: r.skill.clone(), family: r.family.clone(), mode: r.mode,
         outcome: a.outcome.clone(), assisted: a.hints > 0 || a.viewed_solution,
+        topic: if id.is_empty() { .None } else { .Some(move id) },
     }
+}
+
+priv fn is_feedback(outcome: str) -> bool {
+    outcome == "too-large" || outcome == "unclear" || outcome == "broken" || outcome == "too-easy"
 }
 
 // History is newest first. Defect reports inform presentation, never skill.
@@ -63,27 +78,101 @@ priv fn objective(p: Profile, history: Vec<Observation>, level: Difficulty) -> O
     }
     let feedback: Vec<Feedback> = []
     let avoid: Vec<str> = []
-    let compact = p.minutes <= 5
+    let too_large = false
+    let too_easy = false
     for i in 0..std.num.min(5, history.len()) {
         let h = history[i]
         avoid.push(h.family.clone())
-        if h.outcome == "too-large" && i < 3 { compact = true }
-        if h.outcome == "too-large" || h.outcome == "unclear" || h.outcome == "broken" {
-            feedback.push(Feedback { family: h.family.clone(), reason: h.outcome.clone() })
+        if h.outcome == "too-large" && i < 3 { too_large = true }
+        if h.outcome == "too-easy" && i < 3 { too_easy = true }
+        if is_feedback(h.outcome) {
+            feedback.push(Feedback {
+                family: h.family.clone(), reason: h.outcome.clone(), topic: h.topic.clone(), mode: .Some(h.mode),
+            })
         }
     }
+    let compact = p.minutes <= 5 || too_large
+    let max_prose_words: u64 = if too_large { 220 }
+        else if p.minutes <= 5 { if level == .Easy { 220 } else { 260 } }
+        else { 360 }
+    let variation = if too_easy && !too_large {
+        "Increase logical depth with interacting edge cases or a subtle invariant while keeping the brief concise; avoid trivial one-line fixes or fill-in-the-blank stubs"
+    } else if too_large {
+        "Keep scope minimal with one clear operation, compact input shape, and concise prose"
+    } else if independent >= 3 {
+        "Step up nuance with a subtle edge-case interaction while staying within the session length"
+    } else {
+        "One focused problem with realistic logic and explicit edge cases"
+    }
     Objective {
-        skill: move skill, mode, difficulty: level, difficulty_guidance: level.guidance(),
-        variation: if independent >= 3 { "A slightly harder variation, still one small decision" }
-                   else { "One focused decision with explicit edge cases" },
-        avoid_families: move avoid, recent_feedback: move feedback, compact_presentation: compact,
+        skill: move skill, mode, mode_guidance: mode.guidance(), difficulty: level, difficulty_guidance: level.guidance(),
+        variation: move variation, avoid_families: move avoid, recent_feedback: move feedback,
+        compact_presentation: compact, max_prose_words,
     }
 }
 
-priv fn vary(mut goal: Objective, p: Profile, recent: Vec<Rep>, mut rng: std.rand.Rng) {
-    goal.topic_candidates = shortlist(goal.skill, p.minutes, goal.difficulty, recent, mut rng)
-    if goal.mode != .Test && recent.len() >= 2 && recent[0].mode == goal.mode && recent[1].mode == goal.mode {
-        goal.mode = if goal.mode == .Debug { .Build } else { .Debug }
+priv fn rotate_skill(recent: Vec<Rep>) -> str {
+    let candidates: Vec<str> = ["boundaries", "collections", "transformations", "error-handling"]
+    let chosen = candidates[0].clone()
+    let best_count = std.u64.MAX
+    let best_last: u64 = 0
+    for candidate in candidates {
+        let count: u64 = 0
+        let last = std.u64.MAX
+        for i in 0..recent.len() {
+            if recent[i].skill == candidate {
+                count += 1
+                if last == std.u64.MAX { last = i }
+            }
+        }
+        if count < best_count || (count == best_count && last > best_last) {
+            chosen = candidate.clone()
+            best_count = count
+            best_last = last
+        }
     }
-    goal.avoid_families = recent.map { r => r.family.clone() }
+    chosen
+}
+
+priv fn vary(mut goal: Objective, p: Profile, recent: Vec<Rep>, mut rng: std.rand.Rng, stage: Option<Milestone> = .None) {
+    if goal.skill != "testing" && !recent.is_empty() && recent[0].skill == goal.skill {
+        let rejected_last = goal.recent_feedback.any { f => f.family == recent[0].family }
+        let streak = recent.len() >= 2 && recent[1].skill == goal.skill
+        if rejected_last || streak {
+            goal.skill = rotate_skill(recent)
+        }
+    }
+    if goal.mode != .Test {
+        let flipped = false
+        if stage is .Some(m) && m.completed.len() >= 3 && m.modes.len() == 1 && m.modes[0] == goal.mode {
+            goal.mode = if goal.mode == .Debug { .Build } else { .Debug }
+            flipped = true
+        }
+        if !flipped && !recent.is_empty() && recent[0].mode == goal.mode {
+            goal.mode = if goal.mode == .Debug { .Build } else { .Debug }
+        }
+    }
+    goal.mode_guidance = goal.mode.guidance()
+    let rejected_topics: Vec<str> = []
+    for f in goal.recent_feedback {
+        if f.topic is .Some(id) { rejected_topics.push(id.clone()) }
+    }
+    let stage_topics: Vec<str> = []
+    if stage is .Some(m) && m.completed.len() >= 2 && m.topics.len() < 3 {
+        for id in m.topics.items_view() { stage_topics.push(id.clone()) }
+    }
+    goal.topic_candidates = shortlist(goal.skill, p.minutes, goal.difficulty, recent, mut rng, rejected_topics, stage_topics)
+    let families: Vec<str> = []
+    for r in recent {
+        if !families.contains(r.family) { families.push(r.family.clone()) }
+    }
+    for f in goal.avoid_families {
+        if !families.contains(f) { families.push(f.clone()) }
+    }
+    goal.avoid_families = move families
+    let titles: Vec<str> = []
+    for i in 0..std.num.min(6, recent.len()) {
+        if !titles.contains(recent[i].title) { titles.push(recent[i].title.clone()) }
+    }
+    goal.recent_titles = move titles
 }

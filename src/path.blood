@@ -12,9 +12,17 @@ pub fn Difficulty.stage(d: Difficulty) -> str {
 
 pub fn Difficulty.guidance(d: Difficulty) -> str {
     match d {
-        .Easy => "One direct operation and one main rule on flat data. Familiar control flow, small inputs, explicit edge behavior. Avoid interacting policies or requiring discovery of an unfamiliar algorithm. Keep scaffolding generous in Debug/Test. Build remains a stub."
-        .Medium => "One recognizable pattern with two interacting behaviors, such as ordering plus duplicates or parsing plus rejection. Require a little reasoning while keeping data small and the contract concise. Scaffold unfamiliar traversal machinery."
-        .Hard => "A focused challenge requiring an invariant, an algorithm choice, or two to three interacting rules. Less scaffolding for the core decision. Keep the requested duration. A five-minute challenge should be a subtle small implementation."
+        .Easy => "One direct operation with real control flow or data handling (roughly 6–15 lines of reference logic) on flat data, small inputs, and explicit edge cases. Do not reduce the task to a single comparison expression or trivial one-liner. In Build mode, keep starter a clean stub without pre-writing the solution body."
+        .Medium => "One recognizable pattern with two interacting behaviors (such as ordering plus tie-breaking, parsing plus validation, or state updates plus edge resets) requiring roughly 10–25 lines of reference logic. Keep inputs small and the contract concise. In Build mode, keep starter a clean stub without pre-implementing loops or recursion."
+        .Hard => "A focused challenge requiring an invariant, an algorithmic choice, or two to three interacting rules (roughly 15–35 lines of reference logic) that fits cleanly into the session length without boilerplate. Make naive approaches fail on subtle cases. In Build mode, keep starter a clean stub with only signature and optional types."
+    }
+}
+
+pub fn Mode.guidance(m: Mode) -> str {
+    match m {
+        .Build => "Starter must be a clean stub with only the function signature, optional TypeScript type aliases, a brief TODO comment, and a trivial placeholder return (never pre-write loops, recursion, base cases, or core logic). Reference implements the full contract cleanly without mutating inputs."
+        .Debug => "Starter must be a plausible, mostly-working implementation with one realistic logic bug (not a trivial single-comparison swap in a 2–3 line function). Starter must pass Example 1 (ordinary case) with zero runtime errors, fail at least one acceptance check by assertion, and be caught by reference_tests. Describe expected behavior without revealing the edit."
+        .Test => "Starter must equal reference verbatim. Provide 2–3 distinct mutants targeting different failure modes. Every mutant must pass all visible examples (so copying examples catches zero bugs), raise zero runtime errors across checks and examples, and fail both its mapped check and reference_tests by assertion."
     }
 }
 

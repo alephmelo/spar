@@ -51,19 +51,19 @@ priv fn catalog() -> Vec<Topic> {
         topic("queue-simulation", "stacks-and-queues", 1, ["boundaries", "collections", "error-handling"],
             "Simulate enqueue/dequeue operations with explicit empty-queue behavior; no batching or capacity threshold."),
         topic("tree-leaves", "trees", 5, ["collections", "transformations"],
-            "Collect leaves in a tiny nested JSON tree in a specified traversal order; provide the traversal skeleton."),
+            "Collect leaves in a tiny nested JSON tree in a specified traversal order, handling empty and single-node trees."),
         topic("tree-depth", "trees", 5, ["boundaries", "collections"],
-            "Compute depth in a tiny nested JSON tree with explicit root/empty conventions and a traversal skeleton."),
+            "Compute depth or height in a tiny nested JSON tree with explicit root, leaf, and empty conventions."),
         topic("graph-reachability", "graphs", 5, ["collections", "error-handling"],
-            "Traverse a tiny adjacency map from a start node with visited tracking; supply the traversal skeleton and missing-node policy."),
+            "Find reachable nodes in a tiny adjacency map from a start node with cycle-safe visited tracking and explicit missing-node policy."),
         topic("cycle-detection", "graphs", 10, ["collections", "error-handling"],
-            "Detect a directed cycle in a tiny dependency graph; supply traversal scaffolding so one decision remains."),
+            "Detect a directed cycle in a tiny dependency graph with explicit traversal states and missing-node rules."),
         topic("rolling-recurrence", "dynamic-programming", 5, ["boundaries", "transformations"],
-            "Complete a short recurrence over a sequence, with explicit base cases and an iteration skeleton."),
+            "Compute a short state recurrence over a sequence with explicit base cases and transition rules."),
         topic("grid-paths", "dynamic-programming", 10, ["boundaries", "collections"],
-            "Complete one transition in a small grid-path calculation with provided table scaffolding."),
+            "Compute valid paths or reachability across a small grid with blocked cells and explicit boundary rules."),
         topic("minimum-cost", "dynamic-programming", 10, ["boundaries", "collections"],
-            "Complete one transition for minimum cost along a short sequence with explicit base cases and scaffolding."),
+            "Compute the minimum cost across a short sequence of states with explicit base cases and transition rules."),
         topic("digit-operations", "numbers-and-bits", 1, ["boundaries", "transformations"],
             "Extract or transform integer digits with explicit zero and sign behavior."),
         topic("integer-division", "numbers-and-bits", 1, ["boundaries", "error-handling"],
@@ -130,7 +130,20 @@ priv fn rank(mut rng: std.rand.Rng, previous: Vec<str>, name: str) -> f64 {
     -std.f64.ln(1.0 - rng.unit()) * (1 + penalty).to_f64()
 }
 
-priv fn shortlist(skill: str, minutes: u64, level: Difficulty, recent: Vec<Rep>, mut rng: std.rand.Rng) -> Vec<Topic> {
+priv fn rank_topic(mut rng: std.rand.Rng, previous: Vec<str>, rejected: Vec<str>, stage_done: Vec<str>, name: str, boost: f64) -> f64 {
+    let penalty: u64 = 0
+    for i in 0..std.num.min(previous.len(), 12) {
+        if previous[i] == name { penalty += 12 - i }
+    }
+    for i in 0..std.num.min(rejected.len(), 6) {
+        if rejected[i] == name { penalty += 2 * (6 - i) }
+    }
+    if stage_done.len() < 3 && stage_done.contains(name) { penalty += 10 }
+    -std.f64.ln(1.0 - rng.unit()) * (1 + penalty).to_f64() * boost
+}
+
+priv fn shortlist(skill: str, minutes: u64, level: Difficulty, recent: Vec<Rep>, mut rng: std.rand.Rng,
+    rejected_topics: Vec<str> = [], stage_topics: Vec<str> = []) -> Vec<Topic> {
     let all = catalog()
     let previous = recent.map { r => previous_topic(r) }
     let groups: Vec<str> = []
@@ -142,13 +155,15 @@ priv fn shortlist(skill: str, minutes: u64, level: Difficulty, recent: Vec<Rep>,
         groups.push(move name)
     }
     // Foundations use the flat, direct operations. Later stages also allow
-    // scaffolded traversals and algorithms when the time budget permits.
+    // deeper patterns and algorithms when the time budget permits.
     let budget: u64 = if level == .Easy { 1 } else { minutes }
     let eligible = all.filter { t =>
         t.min_minutes <= budget && (skill == "testing" || t.skills.contains(skill))
     }
     let cooled = eligible.filter { t =>
-        previous.get_cloned(0) != .Some(t.id.clone()) && previous.get_cloned(1) != .Some(t.id.clone())
+        previous.get_cloned(0) != .Some(t.id.clone()) &&
+        previous.get_cloned(1) != .Some(t.id.clone()) &&
+        rejected_topics.get_cloned(0) != .Some(t.id.clone())
     }
     let pool = if categories(cooled).len() >= 3 { move cooled } else { move eligible }
     let choices = categories(pool)
@@ -163,7 +178,8 @@ priv fn shortlist(skill: str, minutes: u64, level: Difficulty, recent: Vec<Rep>,
         let best: Option<Ranked> = .None
         for i in 0..pool.len() {
             if pool[i].category != choices[group.index] { continue }
-            let score = rank(mut rng, previous, pool[i].id)
+            let boost = if level == .Hard && minutes >= 5 && pool[i].min_minutes >= 5 { 0.5 } else { 1.0 }
+            let score = rank_topic(mut rng, previous, rejected_topics, stage_topics, pool[i].id, boost)
             if best is .Some(current) {
                 if current.score <= score { continue }
             }

@@ -78,8 +78,8 @@ queued exercise. If neither is available, Spar tries to generate an exercise.
 ## Generate exercises
 
 Generation uses your Codex allowance. Spar sends your profile, the exercise
-objective, recent exercise families, and replacement feedback to Codex.
-Your solutions, tests, and run output stay local.
+objective, recent exercise families and titles, and replacement feedback to
+Codex. Your solutions, tests, and run output stay local.
 
 1. If you haven't created a profile, run `./spar init`.
 2. Install [Codex CLI](https://learn.chatgpt.com/docs/codex/cli).

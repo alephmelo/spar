@@ -35,9 +35,44 @@ test "assisted practice, feedback, and queued packages affect different decision
     assert goal.skill == "collections" && goal.recent_feedback.len() == 1
     let fresh = objective(p, [], .Easy)
     vary(mut fresh, p, recent, mut rng)
-    assert fresh.mode == .Build && fresh.topic_candidates.len() == 3
+    assert fresh.mode == .Build && fresh.skill != "boundaries" && fresh.topic_candidates.len() == 3
+    assert fresh.mode_guidance.contains("clean stub") && !fresh.recent_titles.is_empty()
     history.push(history[1].clone())
     history.push(history[1].clone())
     let due = objective(p, history, .Medium)
-    assert due.skill == "testing" && due.mode == .Test
+    assert due.skill == "testing" && due.mode == .Test && due.max_prose_words == 260
+}
+
+test "replacements rotate skills and modes, honor too-easy feedback, and help reach milestones" {
+    let p = sample_profile(.Python)
+    let rng = std.rand.seeded(31)
+    let rejected = bundled(.Python, .Debug)
+    rejected.topic = .Some("token-parsing")
+    let hist: Vec<Observation> = [
+        Observation {
+            skill: "boundaries", family: rejected.family.clone(), mode: .Debug,
+            outcome: "too-easy", assisted: false, topic: .Some("token-parsing"),
+        },
+    ]
+    let goal = objective(p, hist, .Medium)
+    assert goal.recent_feedback.len() == 1 && goal.recent_feedback[0].reason == "too-easy"
+    assert goal.recent_feedback[0].topic == .Some("token-parsing")
+    assert goal.max_prose_words == 260 && goal.variation.contains("Increase logical depth")
+    vary(mut goal, p, [rejected.clone()], mut rng)
+    assert goal.skill == "collections" && goal.mode == .Build
+    assert !goal.topic_candidates.any { t => t.id == "token-parsing" }
+
+    // A stage with 4 Build completions and 1 mode nudges the next rep toward Debug.
+    let stage = Milestone { level: .Easy }
+    for i in 0..4 {
+        let _ = stage.completed.insert("rep-$i")
+    }
+    let _ = stage.topics.insert("partitioning")
+    stage.modes.push(.Build)
+    let next = objective(p, [
+        Observation { skill: "boundaries", family: "f1", mode: .Build, outcome: "passed", assisted: false },
+    ], .Easy)
+    assert next.mode == .Build
+    vary(mut next, p, [], mut rng, .Some(stage))
+    assert next.mode == .Debug && next.mode_guidance.contains("Example 1")
 }

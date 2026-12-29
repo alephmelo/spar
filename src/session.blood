@@ -12,13 +12,14 @@ priv fn fresh_session(mut db: bsqlite.Database, profile: str, rep_id: str, rep: 
 
 priv fn priority(r: Rep, goal: Objective) -> u64 {
     let score: u64 = 0
+    if r.difficulty is .Some(d) && d != goal.difficulty { score += 8 }
     if r.skill != goal.skill { score += 4 }
     if r.mode != goal.mode { score += 2 }
     if goal.avoid_families.contains(r.family) { score += 1 }
     score
 }
 
-priv fn next_cached(mut db: bsqlite.Database, p: Profile) -> Option<Session> needs {
+priv fn next_cached(mut db: bsqlite.Database, p: Profile, preferred: Option<Difficulty> = .None) -> Option<Session> needs {
     std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Error } {
     let sessions = history(mut db, p.name)?
@@ -35,7 +36,8 @@ priv fn next_cached(mut db: bsqlite.Database, p: Profile) -> Option<Session> nee
     }
     let ready = queue(mut db, p.name)?
     if ready.is_empty() { return .None }
-    let goal = objective(p, observations(sessions), .Easy)
+    let level = preferred ?? recommended(path_progress(mut db, p.name)?)
+    let goal = objective(p, observations(sessions), level)
     let best: u64 = 0
     for i in 1..ready.len() {
         if priority(ready[i].rep, goal) < priority(ready[best].rep, goal) { best = i }

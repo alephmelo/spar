@@ -62,15 +62,221 @@ priv fn has_any(s: str, parts: [str]) -> bool {
     false
 }
 
-priv fn prose(s: str, limit: u64) -> u64 fails { Error } {
+priv fn prose(field: str, s: str, limit: u64) -> u64 fails { Error } {
     require(single_line(s, limit) &&
         !has_any(std.text.lower(s), ["```", "input:", "output:", "example:", "examples:"]),
-        "Invalid prose. Use a short single paragraph without example blocks.")?
+        "$field must be a single line of at most $limit UTF-8 bytes without code fences or example blocks")?
     std.text.words_views(s).len()
 }
 
-priv fn source_ok(code: str) fails { Error } {
-    require(valid_source(code) && !code.contains("```"), "Invalid source. Use up to 100 lines and 8 KB without code fences.")?
+priv fn source_ok(field: str, code: str) fails { Error } {
+    require(valid_source(code) && !code.contains("```"),
+        "$field must be nonempty, at most 100 lines and 8 KB, without code fences")?
+}
+
+priv fn is_comment_line(trimmed: str, language: Language) -> bool {
+    match language {
+        .Python => trimmed.starts_with("#")
+        .Typescript => trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("*")
+    }
+}
+
+priv fn normalize_code(code: str, language: Language) -> str {
+    let kept: Vec<str> = []
+    for line in code.lines() {
+        let t = line.trim()
+        if t.is_empty() || is_comment_line(t, language) { continue }
+        kept.push(move t)
+    }
+    std.text.join(kept, "\n")
+}
+
+priv fn has_solve_definition(code: str, language: Language) -> bool {
+    for line in code.lines() {
+        let t = line.trim()
+        match language {
+            .Python => if t.starts_with("def solve(") || t.starts_with("def solve ") { return true }
+            .Typescript => if t.starts_with("export function solve(") || t.starts_with("export function solve<") ||
+                t.starts_with("export const solve") { return true }
+        }
+    }
+    false
+}
+
+priv fn has_assertion(code: str, language: Language) -> bool {
+    if !code.contains("solve(") { return false }
+    match language {
+        .Python => code.contains("assert ") || code.contains("assert(")
+        .Typescript => code.contains("assert.") || code.contains("assert(")
+    }
+}
+
+priv fn python_bool_equality(code: str) -> bool {
+    has_any(code, ["== True", "== False", "!= True", "!= False"])
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_'
+}
+
+priv fn uses_ts_unsupported(code: str) -> bool {
+    for line in code.lines() {
+        let t = line.trim()
+        if t.starts_with("enum ") || t.starts_with("export enum ") ||
+            t.starts_with("const enum ") || t.starts_with("export const enum ") ||
+            t.starts_with("namespace ") || t.starts_with("export namespace ") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn uses_ts_any(code: str) -> bool {
+    for line in code.lines() {
+        let cut = line.find("//") ?? line.len()
+        let body: view str = line[0..cut]
+        let from: u64 = 0
+        while from < body.len() {
+            let .Ok(pos) = try std.text.find_from(body, "any", from) else { break }
+            let end = pos + 3
+            let left_ok = pos == 0 || !is_ident_byte(body.byte(pos - 1))
+            let right_ok = end == body.len() || !is_ident_byte(body.byte(end))
+            if left_ok && right_ok {
+                let prev = pos
+                while prev > 0 && (body.byte(prev - 1) == ' ' || body.byte(prev - 1) == '\t') { prev -= 1 }
+                if prev > 0 {
+                    let ch = body.byte(prev - 1)
+                    if ch == ':' || ch == '<' || ch == '|' || ch == '&' { return true }
+                    if prev >= 2 && body.byte(prev - 2) == 'a' && body.byte(prev - 1) == 's' &&
+                        (prev == 2 || !is_ident_byte(body.byte(prev - 3))) {
+                        return true
+                    }
+                }
+            }
+            from = end
+        }
+    }
+    false
+}
+
+priv fn check_impl_source(field: str, code: str, language: Language, forbid_any: bool) fails { Error } {
+    source_ok(field, code)?
+    require(has_solve_definition(code, language),
+        if language == .Python { "$field must define `def solve(value)`" }
+        else { "$field must export `export function solve(value)`" })?
+    if language == .Typescript {
+        require(!uses_ts_unsupported(code),
+            "$field uses TypeScript syntax (enum/namespace) unsupported by Node 24 native type stripping")?
+        if forbid_any {
+            require(!uses_ts_any(code), "$field must use concrete TypeScript types instead of `any`")?
+        }
+    }
+}
+
+priv fn check_test_source(field: str, code: str, language: Language, output_kind: str) fails { Error } {
+    source_ok(field, code)?
+    require(has_assertion(code, language), "$field must call solve(...) and include an assertion")?
+    if language == .Python && output_kind == "boolean" {
+        require(!python_bool_equality(code), "$field must compare booleans with `is True` or `is False`, not == True/False")?
+    }
+}
+
+priv fn count_char(s: str, target: u8) -> u64 {
+    let total: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == target { total += 1 } }
+    total
+}
+
+// Extract executable body lines while skipping blank lines, comments, the
+// `solve` signature header, and TypeScript type/interface declarations.
+priv fn executable_lines(code: str, language: Language) -> Vec<str> {
+    let lines: Vec<str> = []
+    let in_type = false
+    let in_sig = false
+    let type_braces: i64 = 0
+    for raw in code.lines() {
+        let t = raw.trim()
+        if t.is_empty() || is_comment_line(t, language) { continue }
+        if in_sig {
+            if (language == .Python && t.ends_with(":")) || (language == .Typescript && t.contains("{")) {
+                in_sig = false
+            }
+            continue
+        }
+        if language == .Typescript {
+            if !in_type && (t.starts_with("type ") || t.starts_with("export type ") ||
+                t.starts_with("interface ") || t.starts_with("export interface ")) {
+                let opened = count_char(t, '{').to_i64()
+                let closed = count_char(t, '}').to_i64()
+                type_braces = opened - closed
+                if type_braces > 0 || t.ends_with("=") || t.ends_with("|") || t.ends_with("&") { in_type = true }
+                continue
+            }
+            if in_type {
+                if t.starts_with("export function ") || t.starts_with("function ") {
+                    in_type = false
+                    type_braces = 0
+                } else {
+                    type_braces += count_char(t, '{').to_i64() - count_char(t, '}').to_i64()
+                    if type_braces <= 0 && (t.ends_with("}") || t.ends_with("};") || t.ends_with(";")) {
+                        in_type = false
+                        type_braces = 0
+                    }
+                    continue
+                }
+            }
+        }
+        if t == "{" || t == "}" || t == "};" { continue }
+        if language == .Python && (t.starts_with("def solve(") || t.starts_with("def solve ")) {
+            if !t.ends_with(":") { in_sig = true }
+            continue
+        }
+        if language == .Typescript && (t.starts_with("export function solve(") ||
+            t.starts_with("export function solve<") || t.starts_with("export const solve")) {
+            if !t.contains("{") { in_sig = true }
+            continue
+        }
+        lines.push(move t)
+    }
+    lines
+}
+
+priv fn is_placeholder_line(line: str) -> bool {
+    match line {
+        "pass" | "return" | "return;" |
+        "return None" | "return null" | "return null;" |
+        "return False" | "return True" | "return false" | "return true" | "return false;" | "return true;" |
+        "return 0" | "return 0;" | "return 0.0" | "return -1" | "return -1;" |
+        "return \"\"" | "return \"\";" | "return ''" | "return '';" |
+        "return []" | "return [];" | "return {}" | "return {};" => true
+        _ => false
+    }
+}
+
+priv fn build_starter_leaks(starter: str, reference: str, language: Language) -> bool {
+    let ref_lines = executable_lines(reference, language)
+    let starter_lines = executable_lines(starter, language)
+    let non_trivial_ref: u64 = 0
+    for line in ref_lines {
+        if !is_placeholder_line(line) { non_trivial_ref += 1 }
+    }
+    let leaked: u64 = 0
+    for line in starter_lines {
+        if is_placeholder_line(line) { continue }
+        if ref_lines.contains(line) { leaked += 1 }
+    }
+    leaked >= 2 || (non_trivial_ref > 0 && leaked * 2 >= non_trivial_ref)
+}
+
+priv fn mask_comparisons(s: str) -> str {
+    s.replace("<=", "_CMP_").replace(">=", "_CMP_").replace("<", "_CMP_").replace(">", "_CMP_")
+}
+
+priv fn trivial_comparison_debug(starter: str, reference: str, language: Language) -> bool {
+    let ref_lines = executable_lines(reference, language)
+    let starter_lines = executable_lines(starter, language)
+    if ref_lines.len() > 3 || starter_lines.len() > 3 { return false }
+    mask_comparisons(std.text.join(starter_lines, "\n")) == mask_comparisons(std.text.join(ref_lines, "\n"))
 }
 
 priv fn accepts(kind: str, value: std.json.Value) -> bool {
@@ -124,44 +330,97 @@ priv fn convert_candidate(json: str, profile: Profile, goal: Objective) -> Rep f
         e => fail problem("Invalid generation contract. Missing, unknown, or incorrectly typed field at byte ${e.at}.")
     }
     require(goal.topic_candidates.any { t => t.id == g.topic }, "Exercise topic is outside the requested shortlist")?
-    require(valid_family(g.family), "Invalid family")?
+    require(valid_family(g.family), "Invalid family: use lowercase kebab-case up to 80 bytes")?
     require(!goal.avoid_families.contains(g.family), "Exercise repeats a recent family")?
     require(!g.brief.constraints.is_empty() && g.brief.constraints.len() <= 4, "Expected 1–4 constraints")?
-    require(!g.examples.is_empty() && g.examples.len() <= 3, "Expected 1–3 examples")?
-    let _ = prose(g.title, 100)?
-    let _ = prose(g.explanation, 320)?
+    require(g.requirements.len() >= 2 && g.requirements.len() <= 6, "Expected 2–6 requirements")?
+    require(g.examples.len() >= 2 && g.examples.len() <= 3, "Expected 2–3 examples")?
+    require(g.checks.len() >= 2 && g.checks.len() <= 10, "Expected 2–10 acceptance checks")?
+    require(g.mutants.len() >= 2 && g.mutants.len() <= 3, "Expected 2–3 distinct mutants")?
+    let _ = prose("title", g.title, 100)?
+    let _ = prose("explanation", g.explanation, 320)?
     let hints: Vec<str> = [g.hints.concept.clone(), g.hints.strategy.clone(), g.hints.solution.clone()]
-    for hint in hints { let _ = prose(hint, 320)? }
-    source_ok(g.starter)?
-    source_ok(g.reference)?
-    source_ok(g.reference_tests)?
-    for mutant in g.mutants { source_ok(mutant.code)? }
-    let words = prose(g.brief.summary, 320)? + prose(g.brief.input.description, 320)? + prose(g.brief.output.description, 320)?
-    for c in g.brief.constraints { words += prose(c, 320)? }
+    let hint_fields: Vec<str> = ["hints.concept", "hints.strategy", "hints.solution"]
+    for i in 0..hints.len() {
+        let _ = prose(hint_fields[i], hints[i], 320)?
+        if i < 2 {
+            require(!has_any(std.text.lower(hints[i]), ["def solve", "export function solve"]),
+                "${hint_fields[i]} must not disclose solution code")?
+        }
+    }
+    let h0 = std.text.lower(hints[0].trim())
+    let h1 = std.text.lower(hints[1].trim())
+    let h2 = std.text.lower(hints[2].trim())
+    require(h0 != h1 && h0 != h2 && h1 != h2, "Hints must be three distinct progressive stages")?
+    let lang = profile.language
+    check_impl_source("starter", g.starter, lang, true)?
+    check_impl_source("reference", g.reference, lang, true)?
+    check_test_source("reference_tests", g.reference_tests, lang, g.brief.output.kind)?
+    let ref_norm = normalize_code(g.reference, lang)
+    let starter_norm = normalize_code(g.starter, lang)
+    if goal.mode == .Test {
+        require(g.starter == g.reference, "Test rep starter must equal reference verbatim")?
+    } else {
+        require(starter_norm != ref_norm, "Starter implementation must differ from reference")?
+    }
+    if goal.mode == .Build {
+        require(!build_starter_leaks(g.starter, g.reference, lang),
+            "Build starter leaks the reference implementation. Keep starter as a clean stub with only signature, optional type aliases, TODO comment, and placeholder return.")?
+    }
+    if goal.mode == .Debug {
+        require(!trivial_comparison_debug(g.starter, g.reference, lang),
+            "Debug exercise is too trivial: starter and reference are a short snippet differing only by a comparison operator. Use a realistic logic, state, ordering, or edge-case bug.")?
+    }
+    if goal.difficulty != .Easy {
+        require(executable_lines(g.reference, lang).len() >= 3,
+            "Reference implementation is too trivial for ${goal.difficulty.label()} difficulty. Include realistic logic with interacting rules.")?
+    }
+    let mutant_norms: Vec<str> = []
+    for i in 0..g.mutants.len() {
+        let field = "mutants[${i + 1}]"
+        check_impl_source(field, g.mutants[i].code, lang, false)?
+        let norm = normalize_code(g.mutants[i].code, lang)
+        require(norm != ref_norm, "$field must differ from reference")?
+        require(!mutant_norms.contains(norm), "$field duplicates an earlier mutant")?
+        mutant_norms.push(move norm)
+    }
+    let words = prose("brief.summary", g.brief.summary, 320)? +
+        prose("brief.input.description", g.brief.input.description, 320)? +
+        prose("brief.output.description", g.brief.output.description, 320)?
+    for i in 0..g.brief.constraints.len() {
+        words += prose("brief.constraints[${i + 1}]", g.brief.constraints[i], 320)?
+    }
     for i in 0..g.requirements.len() {
         require(g.requirements[i].id == "R${i + 1}", "Requirement IDs must be consecutive from R1")?
-        words += prose(g.requirements[i].description, 320)?
+        words += prose("requirements[${i + 1}].description", g.requirements[i].description, 320)?
     }
     let checks: Vec<Check> = []
-    for c in g.checks {
-        words += prose(c.name, 100)?
-        source_ok(c.code)?
+    for i in 0..g.checks.len() {
+        let c = g.checks[i]
+        words += prose("checks[${i + 1}].name", c.name, 100)?
+        check_test_source("checks[${i + 1}].code", c.code, lang, g.brief.output.kind)?
         checks.push(Check { requirement: c.requirement.clone(), name: .Some(c.name.clone()), code: c.code.clone() })
     }
     let inputs: Vec<std.json.Value> = []
     let examples: Vec<Example> = []
-    for e in g.examples {
-        words += prose(e.explanation, 320)?
+    for i in 0..g.examples.len() {
+        let e = g.examples[i]
+        words += prose("examples[${i + 1}].explanation", e.explanation, 320)?
         let input = example_value(e.input_json)?
         let output = example_value(e.output_json)?
-        require(accepts(g.brief.input.kind, input), "Example input does not match the declared JSON kind")?
-        require(accepts(g.brief.output.kind, output), "Example output does not match the declared JSON kind")?
+        require(accepts(g.brief.input.kind, input),
+            "Example ${i + 1} input does not match brief.input.kind (${g.brief.input.kind})")?
+        require(accepts(g.brief.output.kind, output),
+            "Example ${i + 1} output does not match brief.output.kind (${g.brief.output.kind})")?
         require(!inputs.any { prev => same_input(prev, input) }, "Duplicate example input")?
         examples.push(Example { input_json: input.encode(), output_json: output.encode(), explanation: e.explanation.clone() })
         inputs.push(move input)
     }
-    let budget: u64 = if goal.compact_presentation { 220 } else { 360 }
-    require(words <= budget, "Learner-facing prose exceeds the reading budget. Shorten it without removing the contract.")?
+    let budget: u64 = if goal.max_prose_words > 0 { goal.max_prose_words }
+        else if goal.compact_presentation { 220 }
+        else { 360 }
+    require(words <= budget,
+        "Learner-facing prose is $words words, exceeding the $budget-word budget. Shorten prose without removing edge-case rules.")?
     let visible_tests = examples[0].assertion(profile.language)
     let r = Rep {
         version: 2, language: profile.language, minutes: profile.minutes, mode: goal.mode,

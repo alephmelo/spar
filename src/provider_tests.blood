@@ -87,6 +87,7 @@ test "online preparation sends a scoped request, retries once, and validates bef
         let first = fixture_file(root, "first")?
         let retry = fixture_file(root, "second")?
         assert first.contains(r#""difficulty":"hard""#) && first.contains("My practice")
+        assert first.contains(r#""mode_guidance":"#) && first.contains(r#""max_prose_words":260"#)
         assert !first.contains("HIDDEN DETAIL") && !retry.contains("HIDDEN DETAIL")
         assert !first.contains("Invalid generation contract") && retry.contains("Invalid generation contract")
         let db = open_db(root)?
@@ -96,20 +97,32 @@ test "online preparation sends a scoped request, retries once, and validates bef
         let schema = std.json.Value.parse(fixture_file(root, "schema")?)?
         let shortlist = schema.get("properties")?.get("topic")?.get("enum")?
         assert shortlist.len() == 3 && shortlist.at(0)?.as_str() == ready[0].rep.topic
+        // A second standalone prepare rotates skill and mode away from the queued rep.
+        std.sys.Fs.remove(tmp.join("schema")?)?
+        let second_candidate = sample_candidate("TOPIC_ID")
+        second_candidate.family = "second-cache-keys"
+        second_candidate.starter = "def solve(value: dict) -> list[str]:\n    # TODO: filter live keys\n    return []\n"
+        std.sys.write_text(tmp.join("rep")?, std.json.encode(second_candidate))?
+        let second_run = mock_generation(root)?
+        if !second_run.success { std.sys.Stdio.eprintln(second_run.text()) }
+        assert second_run.success && second_run.stdout.contains("1 validated")
+        let queued_two = queue(mut db, "My practice")?
+        assert queued_two.len() == 2
+        assert queued_two[1].rep.skill != queued_two[0].rep.skill && queued_two[1].rep.mode != queued_two[0].rep.mode
         std.sys.write_text(tmp.join("deny")?, "deny")?
         let denied = mock_generation(root)?
         assert !denied.success && denied.stderr.contains("allowance") && !denied.text().contains("HIDDEN DETAIL")
         assert fixture_file(root, "denied")? == "call\n"
-        assert queue(mut db, "My practice")?.len() == 1
+        assert queue(mut db, "My practice")?.len() == 2
         // The admitted rep is still usable after the provider becomes unavailable.
         let t = open_tui(root, [], "vi", true)?
         defer close_tui(move t)
         let practice = see(mut t, "F5 Run")?
-        assert practice.contains("Hard · 5 min") && practice.contains("Filter cache entries by expiry.")
+        assert practice.contains("Hard · 5 min") && practice.contains("Filter cache entries by expiry")
         assert practice.contains("Input guarantees") && practice.contains("Requirements")
         assert !practice.contains("YOUR TASK") && !practice.contains("INTERFACE")
         t.child.write_all(b"\x1bOP\x1b[F")?
-        let _ = see(mut t, "R1 · Behavior R1")?
+        let _ = see(mut t, "R1 · Deduplicate live keys in order")?
         quit_tui(mut t)?
     }
 }

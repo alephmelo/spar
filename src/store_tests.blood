@@ -131,5 +131,16 @@ test "v1 examples stay in the brief, edited assertions survive and replacements 
         assert goal.recent_feedback.len() == 1 && goal.recent_feedback[0].reason == "broken"
         assert goal.skill == objective(p, [], .Easy).skill
         assert (try revisit(mut db, p, .Some(attempt.id.clone()))).is_err()
+        // Queued reps matching the requested difficulty take precedence.
+        let easy_rep = bundled(p.language, .Debug)
+        easy_rep.difficulty = .Some(.Easy)
+        easy_rep.title = "Easy queued rep"
+        let hard_rep = bundled(p.language, .Debug)
+        hard_rep.difficulty = .Some(.Hard)
+        hard_rep.title = "Hard queued rep"
+        admit(mut db, p, easy_rep, "queue-easy")?
+        admit(mut db, p, hard_rep, "queue-hard")?
+        let .Some(picked) = next_cached(mut db, p, .Some(.Hard))? else { assert false; return }
+        assert picked.rep.title == "Hard queued rep"
     }
 }

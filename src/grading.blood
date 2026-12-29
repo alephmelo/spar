@@ -15,45 +15,103 @@ priv fn add_examples(mut tests: Vec<Script>, r: Rep) {
     }
 }
 
+priv fn validation_scripts(r: Rep, check_purity: bool) -> (Vec<Script>, u64, u64) {
+    let scripts = acceptance(r)
+    let check_count = scripts.len()
+    if r.examples.is_empty() {
+        scripts.push(Script { name: "Visible examples", code: r.visible_tests.clone() })
+    } else {
+        for i in 0..r.examples.len() {
+            let code = if check_purity {
+                r.examples[i].purity_assertion(r.language)
+            } else {
+                r.examples[i].assertion(r.language)
+            }
+            scripts.push(Script { name: "Example ${i + 1}", code: move code })
+        }
+        if r.visible_tests != r.examples[0].assertion(r.language) {
+            scripts.push(Script { name: "Visible examples", code: r.visible_tests.clone() })
+        }
+    }
+    let visible_end = scripts.len()
+    scripts.push(Script { name: "Reference test suite", code: r.reference_tests.clone() })
+    (move scripts, check_count, visible_end)
+}
+
 // Negative evidence must be an assertion failure. Crashes, timeouts and
 // syntax errors must never make a broken exercise eligible for the queue.
+// Each container runs scripts against a single implementation only.
 priv fn validate_exercise(e: Engine, r: Rep, job: std.sync.Channel<str>) needs {
     std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random
 } fails { Error } {
     r.validate()?
     let l = r.language
-    let checks = acceptance(r)
-    require(evaluate(e, l, r.reference, checks, job)?.passed(), "Reference failed acceptance checks")?
-    let visible: Vec<Script> = [Script { name: "Visible examples", code: r.visible_tests.clone() }]
-    add_examples(mut visible, r)
-    require(evaluate(e, l, r.reference, visible, job)?.passed(), "Reference failed visible examples")?
-    let starter = evaluate(e, l, r.starter, checks, job)?
+    let (ref_scripts, check_count, visible_end) = validation_scripts(r, true)
+    let ref_result = evaluate(e, l, r.reference, ref_scripts, job)?
+    for i in 0..check_count {
+        let c = ref_result.checks[i]
+        require(c.status == "passed", "Reference failed acceptance check ${c.name} (${c.status})")?
+    }
+    for i in check_count..visible_end {
+        let c = ref_result.checks[i]
+        require(c.status == "passed", "Reference failed ${c.name} or mutated its input (${c.status})")?
+    }
+    let ref_suite = ref_result.checks[visible_end]
+    require(ref_suite.status == "passed", "Reference tests rejected reference implementation (${ref_suite.status})")?
+
+    let (scripts, _, _) = validation_scripts(r, false)
     if r.mode == .Test {
-        require(starter.passed() && r.starter == r.reference, "Test rep must start with the correct implementation")?
+        require(r.starter == r.reference, "Test rep must start with the correct implementation")?
     } else {
-        require(starter.assertion_failed(), "Starter must fail an assertion, with no runtime errors")?
-    }
-    if r.mode == .Test || (r.version == 1 && r.mode == .Debug) {
-        require(evaluate(e, l, r.starter, visible, job)?.passed(), "Starter must pass visible examples")?
-    }
-    let reference: Vec<Script> = [Script { name: "Reference test suite", code: r.reference_tests.clone() }]
-    require(evaluate(e, l, r.reference, reference, job)?.passed(), "Reference tests rejected correct behavior")?
-    if r.mode == .Debug {
-        require(evaluate(e, l, r.starter, reference, job)?.assertion_failed(), "Reference regression tests must catch the starter bug")?
-    }
-    let missed = false
-    for mutant in r.mutants {
-        let mapped: Vec<Script> = []
-        for c in r.checks {
-            if c.requirement == mutant.requirement {
-                mapped.push(Script { name: c.requirement.clone(), code: c.code.clone() })
+        let starter = evaluate(e, l, r.starter, scripts, job)?
+        let error_limit = if r.mode == .Debug { starter.checks.len() } else { visible_end }
+        for i in 0..error_limit {
+            let c = starter.checks[i]
+            require(c.status != "error", "Starter must fail an assertion, with no runtime errors (error in ${c.name})")?
+        }
+        let failed_check = false
+        for i in 0..check_count {
+            if starter.checks[i].status == "failed" { failed_check = true }
+        }
+        require(failed_check, "Starter must fail an assertion, with no runtime errors")?
+        if r.mode == .Debug {
+            require(starter.checks[visible_end].status == "failed",
+                "Reference regression tests must catch the starter bug by assertion")?
+            if r.version == 1 {
+                for i in check_count..visible_end {
+                    require(starter.checks[i].status == "passed", "Starter must pass visible examples")?
+                }
+            } else if !r.examples.is_empty() {
+                require(starter.checks[check_count].status == "passed",
+                    "Debug starter must pass Example 1 (ordinary case) so the bug appears on a subtler case")?
             }
         }
-        require(evaluate(e, l, mutant.code, mapped, job)?.assertion_failed(), "Negative check failed to catch the intended bug by assertion")?
-        require(evaluate(e, l, mutant.code, reference, job)?.assertion_failed(), "Reference test suite did not detect a mutant")?
-        if r.mode == .Test && evaluate(e, l, mutant.code, visible, job)?.passed() { missed = true }
     }
-    if r.mode == .Test { require(missed, "Starter tests already catch every mutant")? }
+
+    for m in 0..r.mutants.len() {
+        let mutant = r.mutants[m]
+        let outcome = evaluate(e, l, mutant.code, scripts, job)?
+        for c in outcome.checks {
+            require(c.status != "error",
+                "Mutant ${m + 1} (${mutant.requirement}) raised a runtime error in ${c.name}; mutants must fail by assertion only")?
+        }
+        let caught_mapped = false
+        for i in 0..check_count {
+            if r.checks[i].requirement == mutant.requirement && outcome.checks[i].status == "failed" {
+                caught_mapped = true
+            }
+        }
+        require(caught_mapped,
+            "Negative check failed to catch mutant ${m + 1} (${mutant.requirement}) by assertion")?
+        require(outcome.checks[visible_end].status == "failed",
+            "Reference test suite did not detect mutant ${m + 1} (${mutant.requirement}) by assertion")?
+        if r.mode == .Test {
+            for i in check_count..visible_end {
+                require(outcome.checks[i].status == "passed",
+                    "Mutant ${m + 1} (${mutant.requirement}) already fails ${outcome.checks[i].name}; in Test mode every mutant must pass all visible examples")?
+            }
+        }
+    }
 }
 
 priv fn verdict(move name: str, ok: bool) -> CheckResult {

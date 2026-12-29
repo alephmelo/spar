@@ -43,6 +43,11 @@ test "all practice panes remain usable at the compact boundary and wide sizes" {
     let small = terminal.new_grid(40, 10)
     draw(mut small, mut w)
     assert screen_text(small).contains("68 × 22")
+    let compact = terminal.new_grid(68, 22)
+    w.modal = .Replace
+    draw(mut compact, mut w)
+    let replace_screen = screen_text(compact)
+    assert replace_screen.contains("1 Too large") && replace_screen.contains("4 Too easy") && replace_screen.contains("Esc Cancel")
 }
 
 test "test writing starts in Tests with a read-only implementation" {

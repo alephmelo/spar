@@ -214,7 +214,7 @@ priv fn draw_modal(mut g: terminal.Grid, mut w: Workspace) {
     let reveal = w.modal == .Solution
     let title = if reveal { "Reveal solution?" } else { "Replace this rep?" }
     let detail = if reveal { "This counts as assisted practice." } else { "Choosing a reason ends this attempt." }
-    let choices = if reveal { "Enter Reveal" } else { "1 Too large   2 Unclear   3 Broken" }
+    let choices = if reveal { "Enter Reveal" } else { "1 Too large   2 Unclear   3 Broken   4 Too easy" }
     let next = terminal.put_str(mut g, 2, y - 1, title, bold(255)) + 2
     label(mut g, next, y - 1, g.cols - next - 2, detail, ink(208))
     label(mut g, 2, y, g.cols - 16, choices, bold(237))

@@ -46,29 +46,43 @@ and SHA-256 checksums.
 ## Exercise generation
 
 1. The [scheduler](../src/scheduler.blood) chooses a skill and mode from
-   recent attempts. It revisits assisted skills and schedules test writing
-   after a gap. Replacements inform the next prompt without counting as failures.
+   recent attempts, active drafts, and queued exercises. It revisits assisted
+   skills, schedules test writing after a gap, rotates away from repeated or
+   recently replaced skills and modes, and nudges mode selection toward
+   incomplete stage milestones. Replacements (`too-large`, `unclear`,
+   `broken`, `too-easy`) inform the next prompt without counting as failures.
 2. The [topic selector](../src/topics.blood) filters by skill, duration, and
-   difficulty. It samples three topics from different categories and reduces
-   the weight of topics used in the last 12 exercises.
+   difficulty. It samples three topics from different categories, applies
+   cooldowns to recently used and rejected topics, de-weights topics already
+   completed in the current stage, and favors deeper topics on Hard when time
+   allows.
 3. The [provider](../src/provider.blood) runs `codex exec` in a temporary
    directory with `--ephemeral`, `--sandbox read-only`, and `--ignore-user-config`.
-   It passes the profile, objective, and a [JSON schema](../src/contract.blood)
+   It passes the profile, objective (including difficulty and mode guidance,
+   word budget, and recent titles), and a [JSON schema](../src/contract.blood)
    that restricts the topic to the three candidates.
 4. The [converter](../src/generation.blood) checks field sizes, requirement
-   IDs, check names, example types, duplicate inputs, and recent exercise
-   families. The prose limit drops from 360 to 220 words for sessions of up
-   to five minutes or if you recently selected **Too large**.
-5. The [grader](../src/grading.blood) runs the reference solution, starter,
-   and intentionally faulty implementations before queuing the exercise.
-   A test must fail an assertion to demonstrate that it catches a bug.
-   Crashes and timeouts disqualify the exercise.
+   IDs (`2–6`), examples (`2–3`), named checks (`2–10`), distinct mutants
+   (`2–3`), example types, duplicate inputs, recent exercise families,
+   distinct progressive hints, concrete TypeScript types without `any`,
+   `enum`, or `namespace`, Python boolean identity assertions, clean Build
+   stubs that don't leak the reference body, and non-trivial Debug bugs.
+   The prose limit is 220 words for Easy 1–5 minute sessions or recent
+   **Too large** feedback, 260 words for 1–5 minute Medium or Hard sessions,
+   and 360 words for longer sessions.
+5. The [grader](../src/grading.blood) validates the reference solution,
+   starter, and each faulty implementation in separate single-implementation
+   containers before queuing the exercise. It verifies reference input
+   non-mutation on examples, requires Debug starters to pass Example 1 with
+   zero runtime errors, and requires every Test-mode mutant to pass all
+   visible examples while failing both its mapped check and reference tests
+   by assertion. Crashes and timeouts disqualify the exercise.
 
 For a retryable failure, Spar retries once with the same topic choices and
-the rejection reason. Authentication, quota, unsupported model, and schema
-rejection errors stop generation.
+the specific, leak-free rejection reason. Authentication, quota, unsupported
+model, and schema rejection errors stop generation.
 
-The provider contract is `generation-v6`. Spar stores accepted exercises in
+The provider contract is `generation-v7`. Spar stores accepted exercises in
 format v2. When changing the contract, update the schema, prompt, conversion
 checks, and version together. Keep the [package reader](../src/model.blood)
 compatible with v1 and v2. See the [generation review](generation-review.md)

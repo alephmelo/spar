@@ -104,8 +104,11 @@ priv fn modal_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, ctrl: bo
     }
     w.modal = .None
     if overlay == .Solution && key == terminal.KEY_ENTER { w.save(mut db, .Reveal)? }
-    if overlay == .Replace && key >= '1' && key <= '3' {
-        let reason = if key == '1' { "too-large" } else if key == '2' { "unclear" } else { "broken" }
+    if overlay == .Replace && key >= '1' && key <= '4' {
+        let reason = if key == '1' { "too-large" }
+            else if key == '2' { "unclear" }
+            else if key == '3' { "broken" }
+            else { "too-easy" }
         w.save(mut db, .Reject(move reason))?
         w.next(mut db)?
     }

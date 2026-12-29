@@ -1,22 +1,137 @@
 namespace spar
 
 priv fn sample_candidate(id: str) -> GeneratedRep {
-    let r = bundled(.Python, .Debug)
-    let checks = r.checks.map { c =>
-        GeneratedCheck { name: "Behavior ${c.requirement}", requirement: c.requirement.clone(), code: c.code.clone() }
-    }
+    let reference = r#"def solve(value: dict) -> list[str]:
+    now = value["now"]
+    live = []
+    seen = set()
+    for entry in value["entries"]:
+        key = entry["key"]
+        if key not in seen and now < entry["created"] + entry["ttl"]:
+            seen.add(key)
+            live.append(key)
+    return live
+"#
+    let starter = r#"def solve(value: dict) -> list[str]:
+    now = value["now"]
+    live = []
+    seen = set()
+    for entry in value["entries"]:
+        key = entry["key"]
+        if key not in seen and now <= entry["created"] + entry["ttl"]:
+            seen.add(key)
+            live.append(key)
+    return live
+"#
+    let mutant_order = r#"def solve(value: dict) -> list[str]:
+    now = value["now"]
+    live = []
+    seen = set()
+    for entry in value["entries"]:
+        key = entry["key"]
+        if now < entry["created"] + entry["ttl"]:
+            seen.add(key)
+            live.append(key)
+    return live
+"#
+    let reference_tests = r#"assert solve({"now": 14, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}) == ["tea"]
+assert solve({"now": 15, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}) == []
+assert solve({"now": 12, "entries": [{"key": "a", "created": 10, "ttl": 5}, {"key": "a", "created": 11, "ttl": 5}]}) == ["a"]
+assert solve({"now": 0, "entries": []}) == []
+"#
     GeneratedRep {
-        topic: id.clone(), title: r.title.clone(), family: r.family.clone(),
+        topic: id.clone(),
+        title: "Active cache keys",
+        family: "active-cache-keys",
         brief: Brief {
-            summary: "Filter cache entries by expiry.",
+            summary: "Filter cache entries by expiry and keep each live key once.",
             input: ValueSpec { kind: "object", description: "An object with now and entries." },
-            output: ValueSpec { kind: "array", description: "The live keys in input order." },
+            output: ValueSpec { kind: "array", description: "Unique live keys in first-seen order." },
             constraints: ["All numbers are safe integers."],
         },
-        checks: move checks, requirements: r.requirements.clone(), starter: r.starter.clone(),
-        examples: r.examples.clone(), reference: r.reference.clone(), reference_tests: r.reference_tests.clone(),
-        mutants: r.mutants.clone(), explanation: r.explanation.clone(),
-        hints: Hints { concept: r.hints[0].clone(), strategy: r.hints[1].clone(), solution: r.hints[2].clone() },
+        requirements: [
+            Requirement { id: "R1", description: "Return unique live keys in first-seen order without mutating input." },
+            Requirement { id: "R2", description: "Entries expire when now >= created + ttl, including ttl 0." },
+            Requirement { id: "R3", description: "Return an empty list for an empty cache." },
+        ],
+        starter: move starter,
+        examples: [
+            Example {
+                input_json: r#"{"now":14,"entries":[{"key":"tea","created":10,"ttl":5}]}"#,
+                output_json: r#"["tea"]"#,
+                explanation: "Entry is live before expiration.",
+            },
+            Example {
+                input_json: r#"{"now":16,"entries":[{"key":"tea","created":10,"ttl":5}]}"#,
+                output_json: r#"[]"#,
+                explanation: "Expired entries are omitted.",
+            },
+        ],
+        checks: [
+            GeneratedCheck {
+                requirement: "R1",
+                name: "Deduplicate live keys in order",
+                code: r#"assert solve({"now": 12, "entries": [{"key": "b", "created": 10, "ttl": 5}, {"key": "a", "created": 11, "ttl": 5}, {"key": "b", "created": 11, "ttl": 5}]}) == ["b", "a"]"#,
+            },
+            GeneratedCheck {
+                requirement: "R2",
+                name: "Exact expiry and zero ttl",
+                code: r#"assert solve({"now": 15, "entries": [{"key": "tea", "created": 10, "ttl": 5}]}) == []
+assert solve({"now": 10, "entries": [{"key": "z", "created": 10, "ttl": 0}]}) == []"#,
+            },
+            GeneratedCheck {
+                requirement: "R3",
+                name: "Empty cache",
+                code: r#"assert solve({"now": 0, "entries": []}) == []"#,
+            },
+        ],
+        hints: Hints {
+            concept: "Think about the last instant an entry remains live and how duplicates interact with order.",
+            strategy: "Trace an entry where now equals created + ttl and a cache with repeated live keys.",
+            solution: "Use strict < for expiry and track already-emitted keys in a set.",
+        },
+        reference: move reference,
+        reference_tests: move reference_tests,
+        mutants: [
+            Mutant { requirement: "R2", code: r#"def solve(value: dict) -> list[str]:
+    now = value["now"]
+    live = []
+    seen = set()
+    for entry in value["entries"]:
+        key = entry["key"]
+        if key not in seen and now <= entry["created"] + entry["ttl"]:
+            seen.add(key)
+            live.append(key)
+    return live
+"# },
+            Mutant { requirement: "R1", code: move mutant_order },
+        ],
+        explanation: "Expiry is exclusive (<) and a seen set retains each live key once in first-seen order.",
+    }
+}
+
+priv fn assert_closed_schema(node: std.json.Value) fails { std.json.Bad, std.NotFound } {
+    if node is .Object { keys, values } {
+        if node.get_view("type") is .Some(t) && t.as_str() == .Some("object") {
+            assert node.get("additionalProperties")?.as_bool() == .Some(false)
+            let props = node.get("properties")?
+            let req = node.get("required")?
+            if props is .Object { keys: prop_keys, .. } {
+                for i in 0..prop_keys.len() {
+                    let key = prop_keys[i]
+                    let found = false
+                    if req is .List { items } {
+                        for j in 0..items.len() {
+                            if items[j].as_str() == .Some(key.clone()) { found = true }
+                        }
+                    }
+                    assert found
+                }
+            }
+        }
+        for i in 0..keys.len() { assert_closed_schema(values[i])? }
+    } else if node is .List { items } {
+        for i in 0..items.len() { assert_closed_schema(items[i])? }
     }
 }
 
@@ -26,8 +141,12 @@ test "the provider schema and stored rep preserve the local objective" {
     let rng = std.rand.seeded(19)
     vary(mut goal, p, [], mut rng)
     let schema = std.json.Value.parse(generation_schema(goal)?)?
+    assert_closed_schema(schema)?
     let enumeration = schema.get("properties")?.get("topic")?.get("enum")?
     assert enumeration.len() == 3 && !schema.encode().contains(r"$ref")
+    for field in ["examples", "checks", "mutants", "requirements"] {
+        assert schema.get("properties")?.get(field)?.get("minItems")?.as_u64() == .Some(2)
+    }
     let id = goal.topic_candidates[0].id.clone()
     assert enumeration.at(0)?.as_str() == .Some(id.clone())
     let candidate = sample_candidate(id)
@@ -36,7 +155,7 @@ test "the provider schema and stored rep preserve the local objective" {
     assert rep.topic == .Some(id.clone()) && rep.language == p.language && rep.mode == goal.mode
     assert rep.difficulty == .Some(.Medium)
     assert rep.visible_tests.contains("_spar_json_equal") && rep.brief.contains("INPUT GUARANTEES")
-    assert rep.checks[0].label(0) == "R1 · Behavior R1"
+    assert rep.checks[0].label(0) == "R1 · Deduplicate live keys in order"
     let extra = raw.replace(r#""title":"#, r#""command":"hidden-value","title":"#)
     let .Err(err) = try convert_candidate(extra, p, goal) else { assert false; return }
     assert !err.message.contains("hidden-value")
@@ -51,6 +170,123 @@ test "the provider schema and stored rep preserve the local objective" {
     assert duplicate is .Err(err) && err.message == "Duplicate example input"
     candidate.examples.push(candidate.examples[0].clone())
     assert (try convert_candidate(std.json.encode(candidate), p, goal)).is_err()
+}
+
+test "generation-v7 rejects leaked build starters, trivial debug swaps, duplicate mutants, and weak tests" {
+    let p = sample_profile(.Python)
+    let rng = std.rand.seeded(42)
+
+    // Build mode: reject over-scaffolded starter that leaks reference logic.
+    let build_goal = objective(p, [], .Medium)
+    build_goal.mode = .Build
+    vary(mut build_goal, p, [], mut rng)
+    let build_id = build_goal.topic_candidates[0].id.clone()
+    let leaked = sample_candidate(build_id)
+    leaked.starter = r#"def solve(value: dict) -> list[str]:
+    now = value["now"]
+    live = []
+    seen = set()
+    for entry in value["entries"]:
+        key = entry["key"]
+        # TODO: append live key
+    return live
+"#
+    let .Err(err) = try convert_candidate(std.json.encode(leaked), p, build_goal) else { assert false; return }
+    assert err.message.contains("Build starter leaks")
+    leaked.starter = "def solve(value: dict) -> list[str]:\n    # TODO: filter live keys\n    return []\n"
+    let _ = convert_candidate(std.json.encode(leaked), p, build_goal)?
+
+    // Debug mode: reject 2-line comparison-only swaps and duplicate mutants.
+    let debug_goal = objective(p, [], .Easy)
+    debug_goal.mode = .Debug
+    vary(mut debug_goal, p, [], mut rng)
+    let debug_id = debug_goal.topic_candidates[0].id.clone()
+    let trivial = sample_candidate(debug_id)
+    trivial.reference = "def solve(value):\n    age = value['now'] - value['stored']\n    return age < value['ttl']\n"
+    trivial.starter = "def solve(value):\n    age = value['now'] - value['stored']\n    return age <= value['ttl']\n"
+    let .Err(triv_err) = try convert_candidate(std.json.encode(trivial), p, debug_goal) else { assert false; return }
+    assert triv_err.message.contains("too trivial")
+
+    let dup_mutant = sample_candidate(debug_id)
+    dup_mutant.mutants[1].code = dup_mutant.mutants[0].code.clone()
+    let .Err(dup_err) = try convert_candidate(std.json.encode(dup_mutant), p, debug_goal) else { assert false; return }
+    assert dup_err.message.contains("duplicates an earlier mutant")
+
+    // Reject check without assertion, duplicate hints, and Python == True on boolean output.
+    let bad_check = sample_candidate(debug_id)
+    bad_check.checks[0].code = "solve({'now': 0, 'entries': []})"
+    let .Err(chk_err) = try convert_candidate(std.json.encode(bad_check), p, debug_goal) else { assert false; return }
+    assert chk_err.message.contains("assertion")
+
+    let bad_hint = sample_candidate(debug_id)
+    bad_hint.hints.strategy = bad_hint.hints.concept.clone()
+    let .Err(hint_err) = try convert_candidate(std.json.encode(bad_hint), p, debug_goal) else { assert false; return }
+    assert hint_err.message.contains("three distinct")
+
+    // Reject Python == True on boolean outputs.
+    let bad_bool = sample_candidate(debug_id)
+    bad_bool.brief.output.kind = "boolean"
+    bad_bool.examples[0].output_json = "true"
+    bad_bool.examples[1].output_json = "false"
+    bad_bool.checks[0].code = "assert solve({'now': 14, 'entries': []}) == True"
+    let .Err(bool_err) = try convert_candidate(std.json.encode(bad_bool), p, debug_goal) else { assert false; return }
+    assert bool_err.message.contains("is True")
+
+    // Reject prose over budget with exact word counts and no echoed text.
+    let wordy = sample_candidate(debug_id)
+    let filler = std.text.repeat("detail ", 35).trim()
+    wordy.brief.summary = "SECRET_TOKEN $filler"
+    wordy.brief.input.description = filler.clone()
+    wordy.brief.output.description = filler.clone()
+    wordy.requirements[0].description = filler.clone()
+    wordy.requirements[1].description = filler.clone()
+    wordy.requirements[2].description = filler.clone()
+    let .Err(budget_err) = try convert_candidate(std.json.encode(wordy), p, debug_goal) else { assert false; return }
+    assert budget_err.message.contains("exceeding the 220-word budget") && !budget_err.message.contains("SECRET_TOKEN")
+
+    // TypeScript: allow clean type aliases in Build starter, reject `any` and `enum`.
+    let ts_profile = sample_profile(.Typescript)
+    let ts_goal = objective(ts_profile, [], .Medium)
+    ts_goal.mode = .Build
+    vary(mut ts_goal, ts_profile, [], mut rng)
+    let ts_id = ts_goal.topic_candidates[0].id.clone()
+    let ts = sample_candidate(ts_id)
+    ts.starter = """
+type Entry = { key: string; created: number; ttl: number };
+type CacheInput = { now: number; entries: Entry[] };
+export function solve(value: CacheInput): string[] {
+  // TODO: filter live keys
+  return [];
+}
+"""
+    ts.reference = """
+type Entry = { key: string; created: number; ttl: number };
+type CacheInput = { now: number; entries: Entry[] };
+export function solve(value: CacheInput): string[] {
+  const seen = new Set<string>();
+  const live: string[] = [];
+  for (const entry of value.entries) {
+    if (!seen.has(entry.key) && value.now < entry.created + entry.ttl) {
+      seen.add(entry.key);
+      live.push(entry.key);
+    }
+  }
+  return live;
+}
+"""
+    ts.mutants[0].code = ts.reference.replace("< entry.created", "<= entry.created")
+    ts.mutants[1].code = ts.reference.replace("!seen.has(entry.key) && ", "")
+    ts.reference_tests = r#"assert.deepEqual(solve({ now: 14, entries: [{ key: "tea", created: 10, ttl: 5 }] }), ["tea"]);"#
+    for i in 0..ts.checks.len() {
+        ts.checks[i].code = r#"assert.deepEqual(solve({ now: 0, entries: [] }), []);"#
+    }
+    let _ = convert_candidate(std.json.encode(ts), ts_profile, ts_goal)?
+    ts.starter = "export function solve(value: any): string[] { return []; }"
+    let .Err(any_err) = try convert_candidate(std.json.encode(ts), ts_profile, ts_goal) else { assert false; return }
+    assert any_err.message.contains("`any`")
+    ts.starter = "enum Status { Live }\nexport function solve(value: { now: number }): string[] { return []; }"
+    let .Err(enum_err) = try convert_candidate(std.json.encode(ts), ts_profile, ts_goal) else { assert false; return }
+    assert enum_err.message.contains("enum/namespace")
 }
 
 test "provider failures do not expose hidden content or retry account errors" {

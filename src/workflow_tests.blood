@@ -273,8 +273,10 @@ test "a learner can select, search, undo, edit externally, and replace a broken 
         let .Some(profile) = active_profile(mut db)? else { assert false; return }
         let debug = bundled(.Python, .Debug)
         let test_rep = bundled(.Python, .Test)
+        let build_rep = bundled(.Python, .Build)
         admit(mut db, profile, debug, "debug")?
         admit(mut db, profile, test_rep, "test")?
+        admit(mut db, profile, build_rep, "build")?
         let editor = tmp.join("editor tool")?
         std.sys.write_text(editor, r#"#!/bin/sh
 set -eu
@@ -337,10 +339,17 @@ printf '# external edit\n' >> "$2"
         t.child.write_all(b"3")?
         let _ = see(mut t, "Catch the expiration bug")?
         t.child.write_all(b"\x1b2\x01\x1b[200~no edit allowed\x1b[201~")?
+        // Replace the second rep with 4 (Too easy) and advance to the third queued rep.
+        t.child.write_all(b"\x1b[19~")?
+        let replace = see(mut t, "4 Too easy")?
+        assert replace.contains("Replace this rep?")
+        t.child.write_all(b"4")?
+        let _ = see(mut t, "A little room in the cache")?
         quit_tui(mut t)?
         let after = history(mut db, profile.name)?
-        assert after.len() == 2 && after[1].attempt.outcome == "broken"
-        assert after[0].attempt.code == test_rep.starter && after[0].attempt.tests.is_empty()
+        assert after.len() == 3 && after[2].attempt.outcome == "broken" && after[1].attempt.outcome == "too-easy"
+        assert after[1].attempt.code == test_rep.starter && after[1].attempt.tests.is_empty()
+        assert after[0].attempt.outcome == "in-progress" && after[0].attempt.code == build_rep.starter
     }
 }
 

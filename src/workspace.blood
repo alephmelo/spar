@@ -139,7 +139,7 @@ pub fn Workspace.load(mut w: Workspace, s: Session) {
 pub fn Workspace.next(mut w: Workspace, mut db: bsqlite.Database) needs {
     std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Error } {
-    if next_cached(mut db, w.launch.profile)? is .Some(s) {
+    if next_cached(mut db, w.launch.profile, w.launch.difficulty)? is .Some(s) {
         w.load(s)
     } else if w.launch.demo {
         w.status = "Preview complete. Run spar init to start practising."

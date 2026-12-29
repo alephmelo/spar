@@ -107,6 +107,15 @@ pub fn Example.assertion(e: Example, language: Language) -> str {
     }
 }
 
+pub fn Example.purity_assertion(e: Example, language: Language) -> str {
+    let input = std.json.encode(e.input_json)
+    let output = std.json.encode(e.output_json)
+    match language {
+        .Python => "$JSON_EQUAL\nimport copy\n_spar_input = json.loads($input)\n_spar_before = copy.deepcopy(_spar_input)\nassert _spar_json_equal(solve(_spar_input), json.loads($output))\nassert _spar_json_equal(_spar_input, _spar_before), 'solve mutated its input'"
+        .Typescript => "const _spar_input = JSON.parse($input);\nconst _spar_before = structuredClone(_spar_input);\nassert.deepEqual(solve(_spar_input), JSON.parse($output));\nassert.deepEqual(_spar_input, _spar_before);"
+    }
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Design { pub shape: str, pub scenario: str }
