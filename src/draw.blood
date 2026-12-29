@@ -1,5 +1,6 @@
-/// Renders Spar using Anomaly's `pkg/tui` declarative chrome, OKLCH theme
-/// tokens, dimmed-backdrop overlays, and clipped syntax-highlighted editors.
+/// Renders Spar using Anomaly's `pkg/tui` declarative layout engine, OKLCH
+/// surface tokens, rounded cards, interactive tables, progress bars, buttons,
+/// dimmed-backdrop modals, and clipped syntax-highlighted canvases.
 namespace spar
 
 priv fn default_look() -> terminal.Look {
@@ -25,6 +26,14 @@ priv fn toast_icon(kind: tui.kit.ToastKind) -> str {
         .Ok => "✓"
         .Warn => "!"
         .Danger => "×"
+    }
+}
+
+priv fn mode_pen(mode: Mode, th: tui.Theme) -> tui.InkPen {
+    match mode {
+        .Build => th.link
+        .Debug => th.warn
+        .Test => th.ok
     }
 }
 
@@ -63,69 +72,57 @@ priv fn right_label(mut g: terminal.Grid, right: u64, y: u64, width: u64, text: 
     label(mut g, remaining(right, len), y, len, text, style)
 }
 
-priv fn focus_rail(mut g: terminal.Grid, a: ui.tokens.Area, th: tui.Theme) {
-    if a.x == 0 || a.h <= 2 { return }
-    let x = a.x.to_u64() - 1
-    let rail = tui.to_term_style(th.accent.foreground, th.base, 0)
-    for y in (a.y.to_u64() + 1)..(a.bottom() - 1) {
-        let _ = terminal.put_str_clipped(mut g, x, y, 1, "▎", rail)
+priv fn draw_scrollbar(mut g: terminal.Grid, a: ui.tokens.Area, top: u64, total: u64,
+    focus: bool, th: tui.Theme, bg: ui.tokens.PackedColor) {
+    let height = a.h.to_u64()
+    if total <= height || height == 0 || a.w <= 2 { return }
+    let x = a.right() - 1
+    let max_scroll = total - height
+    let clamped = std.num.min(top, max_scroll)
+    let thumb_h = std.num.clamp((height * height) / total, 1, height)
+    let span = remaining(height, thumb_h)
+    let thumb_top = if max_scroll == 0 || span == 0 { 0u64 } else { (clamped * span) / max_scroll }
+    let track_style = tui.to_term_style(th.border, bg, 0)
+    let thumb_fg = if focus { th.accent.foreground } else { th.quiet.foreground }
+    let thumb_style = tui.to_term_style(thumb_fg, bg, 0)
+    let ascii = g.glyphs is .Ascii
+    let track = if ascii { "|" } else { "│" }
+    let thumb = if ascii { "#" } else { "┃" }
+    for row in 0..height {
+        let is_thumb = row >= thumb_top && row < thumb_top + thumb_h
+        let _ = terminal.put_str_clipped(mut g, x, a.y.to_u64() + row, 1,
+            if is_thumb { thumb } else { track },
+            if is_thumb { thumb_style } else { track_style })
     }
-}
-
-// Focused panes carry an Accent left rail, bold title, and Accent rule so
-// destination focus is unmistakable without adding chrome columns.
-priv fn pane_heading(mut g: terminal.Grid, a: ui.tokens.Area, title: str, key: str, info: str,
-    focus: bool, th: tui.Theme, bg: ui.tokens.PackedColor, title_pen: tui.InkPen, info_pen: tui.InkPen) {
-    let x = a.x.to_u64()
-    let y = a.y.to_u64()
-    let end = a.right() - 1
-    if focus && x > 0 {
-        label(mut g, x - 1, y, 1, "›", pen_style(th.accent, th.base, ui.tokens.ATTR_BOLD))
-        focus_rail(mut g, a, th)
-    }
-    let at = terminal.put_str_clipped(mut g, x + 1, y, end - x - 1, title,
-        pen_style(title_pen, bg, if focus { ui.tokens.ATTR_BOLD } else { 0 }))
-    if !key.is_empty() && end >= at + 4 + std.text.str_width(key) + std.text.str_width(info) {
-        at = terminal.put_str_clipped(mut g, at + 2, y, remaining(end, at + 2), key, pen_style(th.faint, bg))
-    }
-    let length = std.num.min(std.text.str_width(info), remaining(end, at + 2))
-    let rule = remaining(end, at + length + (if length > 0 { 4 } else { 2 }))
-    let rule_fg = if focus { th.accent.foreground } else { th.border }
-    if rule > 1 { terminal.hline(mut g, at + 2, y, rule, .Rounded, tui.to_term_style(rule_fg, bg, 0)) }
-    if length > 0 { right_label(mut g, end, y, length, info, pen_style(info_pen, bg)) }
 }
 
 priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, lang: Language,
-    title: str, key: str, info: str, focus: bool, markup: bool, th: tui.Theme,
-    title_pen: tui.InkPen, info_pen: tui.InkPen, semantic_checks: bool = false, empty: str = "") {
-    if a.is_empty() { return }
-    let bg = if focus { th.base } else { th.sunken }
+    focus: bool, markup: bool, th: tui.Theme, bg: ui.tokens.PackedColor,
+    semantic_checks: bool = false, empty: str = "") {
+    if a.is_empty() || a.w == 0 || a.h == 0 { return }
+    terminal.push_clip(mut g, a)
+    defer { terminal.pop_clip(mut g) }
     terminal.clear_rect(mut g, a, pen_style(th.text, bg))
-    let inner = a.inset(1, 1)
-    let height = inner.h.to_u64()
-    doc.layout(inner.w.to_u64(), lang, markup)
+    let height = a.h.to_u64()
+    let content_w = if a.w.to_u64() > 4 { a.w.to_u64() - 2 } else { std.num.max(1, remaining(a.w.to_u64(), 1)) }
+    doc.layout(content_w, lang, markup)
     let total = doc.rows.len()
     doc.top = std.num.min(doc.top, remaining(total, height))
     let end = std.num.min(doc.top + height, total)
-    let meta = info.clone()
-    if total > height {
-        if !meta.is_empty() { meta.push("   ") }
-        meta.push("${doc.top + 1}–$end/$total")
-    }
-    pane_heading(mut g, a, title, key, meta, focus, th, bg, title_pen, info_pen)
+    let right = a.x.to_u64() + content_w
     if doc.source.is_empty() {
-        label(mut g, inner.x.to_u64(), inner.y.to_u64(), inner.w.to_u64(), empty, pen_style(th.quiet, bg))
+        label(mut g, a.x.to_u64(), a.y.to_u64(), content_w, empty, pen_style(th.quiet, bg))
         return
     }
     for i in doc.top..end {
-        let x = inner.x.to_u64()
-        let y = inner.y.to_u64() + i - doc.top
+        let x = a.x.to_u64()
+        let y = a.y.to_u64() + i - doc.top
         let row_bg = bg
         let first_text = if doc.rows[i].pieces.is_empty() { "" } else { doc.rows[i].pieces[0].text }
         let is_hint_heading = markup && first_text.starts_with("Hint ")
         if is_hint_heading {
             row_bg = th.raised
-            terminal.clear_rect(mut g, rect(inner.x.to_u64(), y, inner.w.to_u64(), 1), pen_style(th.warn, row_bg))
+            terminal.clear_rect(mut g, rect(a.x.to_u64(), y, content_w, 1), pen_style(th.warn, row_bg))
         }
         for part in doc.rows[i].pieces {
             let st = if is_hint_heading {
@@ -138,9 +135,10 @@ priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, 
             } else {
                 syntax_style(part.tone, th, row_bg)
             }
-            x = terminal.put_str_clipped(mut g, x, y, remaining(inner.right(), x), part.text, st)
+            x = terminal.put_str_clipped(mut g, x, y, remaining(right, x), part.text, st)
         }
     }
+    draw_scrollbar(mut g, a, doc.top, total, focus, th, bg)
 }
 
 // Find the next occurrence of `query` intersecting `[at, limit)`.
@@ -194,36 +192,30 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
     }
 }
 
-priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, title: str, key: str,
-    focus: bool, cursor: bool, state: str, placeholder: str, th: tui.Theme, query: str) {
-    let bg = if focus { th.base } else { th.sunken }
-    terminal.clear_rect(mut g, a, pen_style(th.text, bg))
-    let height = a.h.to_u64() - 2
+priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area,
+    focus: bool, cursor: bool, placeholder: str, th: tui.Theme, bg: ui.tokens.PackedColor, query: str) {
     let gutter_size = gutter(e)
-    let left = a.x.to_u64() + 1 + gutter_size
-    let right = a.right() - 1
-    e.layout(right - left - 1)
+    if a.is_empty() || a.h == 0 || a.w.to_u64() <= gutter_size + 1 { return }
+    terminal.push_clip(mut g, a)
+    defer { terminal.pop_clip(mut g) }
+    terminal.clear_rect(mut g, a, pen_style(th.text, bg))
+    let height = a.h.to_u64()
+    let left = a.x.to_u64() + gutter_size
+    let right = if a.w.to_u64() > gutter_size + 3 { a.right() - 2 } else { remaining(a.right(), 1) }
+    let code_w = std.num.max(1, remaining(right, left))
+    e.layout(code_w)
     e.ensure_visible(height)
     let row = e.cursor_row()
     let caret = e.selection.caret
-    let line = e.rows[row].number
-    let dirty = e.dirty()
-    let info = if dirty { "Unsaved" } else { state.clone() }
-    if focus {
-        let col = cell_width(e.doc.text(), line_start(e.doc.text(), caret), caret) + 1
-        if !info.is_empty() { info.push("   ") }
-        info.push("$line:$col")
-    }
-    let title_pen = if focus { th.title } else { th.quiet }
-    let info_pen = if dirty || state == "Read-only" || state == "Regression test required" { th.warn } else { th.quiet }
-    pane_heading(mut g, a, title, key, info, focus, th, bg, title_pen, info_pen)
-    for i in e.top..std.num.min(e.rows.len(), e.top + height) {
+    let total = e.rows.len()
+    let line_w = remaining(a.w.to_u64(), if total > height { 1 } else { 0 })
+    for i in e.top..std.num.min(total, e.top + height) {
         let r = e.rows[i]
-        let y = a.y.to_u64() + 1 + i - e.top
+        let y = a.y.to_u64() + i - e.top
         let active_line = focus && i == row
         let row_bg = if active_line { th.selected } else { bg }
         if active_line {
-            terminal.clear_rect(mut g, rect(a.x.to_u64(), y, a.w.to_u64(), 1), pen_style(th.text, row_bg))
+            terminal.clear_rect(mut g, rect(a.x.to_u64(), y, line_w, 1), pen_style(th.text, row_bg))
         }
         if !r.continued {
             let num_pen = if active_line { th.accent } else { th.faint }
@@ -231,37 +223,31 @@ priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, titl
                 pen_style(num_pen, row_bg, if active_line { ui.tokens.ATTR_BOLD } else { 0 }))
         }
         draw_code_row(mut g, e, r, left, y, right, th, row_bg, query)
-        if e.doc.len() == 0 { label(mut g, left, y, right - left, placeholder, pen_style(th.faint, row_bg)) }
+        if e.doc.len() == 0 { label(mut g, left, y, remaining(right, left), placeholder, pen_style(th.faint, row_bg)) }
         if cursor && i == row {
             let x = left + cell_width(e.doc.text(), r.start, caret)
-            terminal.set_cursor(mut g, std.num.min(x, right - 1), y, true)
+            terminal.set_cursor(mut g, std.num.min(x, remaining(right, 1)), y, true)
         }
     }
+    draw_scrollbar(mut g, a, e.top, total, focus, th, bg)
 }
 
-priv fn action_chip(mut v: tui.View<UiClick>, key_id: str, shortcut: str, label_text: str, cmd: Command,
-    th: tui.Theme, primary: bool = false) {
-    let key_fg = if primary { th.accent.foreground } else { th.link.foreground }
-    let lbl_fg = if primary { th.title.foreground } else { th.quiet.foreground }
-    v.row_keyed(key_id, tui.Box {
-        height: .Fixed { cells: 1 },
-        background: th.raised,
-        hover_background: th.selected,
-        padding: tui.Insets { left: 0, right: 1, top: 0, bottom: 0 },
-    }) { mut v =>
-        v.rich(tui.TextOptions { background: th.raised }) { mut v =>
-            v.span(shortcut, tui.Style { foreground: key_fg, bold: true })
-            v.span(" ", tui.Style { foreground: th.quiet.foreground })
-            v.span(label_text, tui.Style { foreground: lbl_fg, bold: primary })
-        }
-    }
-    v.on_click(.RunCommand(cmd))
+priv struct HistoryEntry {
+    title: str
+    mode: str
+    skill: str
+    outcome: str
+    assist: str
+    elapsed: str
+    ok: bool
+    active: bool
 }
 
 priv struct Chrome {
     title: str
     context: str
     mode_text: str
+    mode: Mode
     meta: str
     assist: str
     assist_ok: bool
@@ -278,102 +264,530 @@ priv struct Chrome {
     modal: Modal
     detail: Detail
     focus: Pane
+    editor_tab: Pane
+    results_tab: Pane
+    split_editors: bool
+    brief_hidden: bool
+    results_open: bool
+    stale: bool
+    code_dirty: bool
+    tests_dirty: bool
+    code_readonly: bool
+    tests_state: str
+    cursor_pos: str
+    hints_shown: u64
+    hints_total: u64
+    checks_passed: u64
+    checks_total: u64
+    pass_permille: u16
     target: Pane
     search: str
     palette_query: str
     palette_index: u64
     palette: Vec<PaletteEntry>
+    history: Vec<HistoryEntry>
+    history_table: tui.kit.TableState
+    solution_tab: u64
     has_output: bool
-    results_empty: bool
-    output_empty: bool
-    results_scrollable: bool
+}
+
+priv fn cursor_label(e: Editor) -> str {
+    let text = e.doc.text()
+    let caret = std.num.min(e.selection.caret, text.len())
+    let line = std.text.count(text[0..caret], "\n") + 1
+    let col = cell_width(text, line_start(text, caret), caret) + 1
+    "$line:$col"
+}
+
+priv fn focus_location(w: Workspace) -> str {
+    let .Some(s) = w.session else { return "" }
+    match w.focus {
+        .Brief => "Reading Brief · Alt+↑/↓ scroll · Alt+2 Code · Ctrl+B Zen"
+        .Code => if s.rep.mode == .Test { "Viewing Code (read-only) · Alt+3 Tests to write assertions" }
+            else { "Editing Code · F5 run · Alt+S split · Ctrl+K commands" }
+        .Tests => "Editing Tests · F5 run · Alt+S split · Ctrl+K commands"
+        .Results => "Viewing Results · Alt+O Output · Esc back to editor"
+        .Output => "Viewing Output · Alt+O Results · Esc back to editor"
+    }
+}
+
+priv fn history_view_rows(rows: u64) -> u64 {
+    let h = std.num.min(22, remaining(rows, 2))
+    std.num.max(1, remaining(h, 7))
 }
 
 priv fn snapshot_chrome(w: Workspace, cols: u64) -> Chrome {
     let title = "Practice"
     let context = if w.launch.demo { "Preview · clears on exit" } else { terminal.sanitize(w.launch.profile.name) }
     let mode_text = ""
+    let mode: Mode = .Build
     let meta = w.launch.profile.language.label()
     let assist = ""
     let assist_ok = false
     let timer = ""
+    let code_readonly = false
+    let tests_state = ""
+    let hints_shown: u64 = 0
+    let hints_total: u64 = 0
     if w.session is .Some(s) {
         let r = s.rep
         title = terminal.sanitize(r.title)
         mode_text = r.mode.label()
+        mode = r.mode
         let level = if r.difficulty is .Some(d) { " · ${d.label()}" } else { "" }
-        meta = " · ${r.language.label()}$level · ${r.minutes} min"
+        meta = "${r.language.label()}$level · ${r.minutes} min"
+        code_readonly = r.mode == .Test
+        hints_shown = std.num.min(s.attempt.hints, r.hints.len())
+        hints_total = r.hints.len()
+        if !w.done() && w.tests.doc.text().is_empty() {
+            if r.mode == .Build { tests_state = "Optional" }
+            else if r.mode == .Debug { tests_state = "Regression test required" }
+        }
         if s.attempt.outcome == "passed" {
-            assist = "Passed · ${s.attempt.assistance()}"
+            assist = "Passed"
             assist_ok = true
         } else if s.attempt.viewed_solution || s.attempt.hints > 0 {
             assist = s.attempt.assistance()
         }
         timer = elapsed(w.active / SECOND)
-        if std.text.str_width(mode_text) + std.text.str_width(meta) + std.text.str_width(assist) +
-            std.text.str_width(timer) + 16 <= cols { timer.push(" active") }
+    }
+    let checks_passed: u64 = 0
+    let checks_total: u64 = 0
+    let pass_permille: u16 = 0
+    if w.detail == .Checks && w.result is .Some(r) {
+        checks_total = r.checks.len()
+        for c in r.checks { if c.status == "passed" { checks_passed += 1 } }
+        if checks_total > 0 { pass_permille = ((checks_passed * 1000) / checks_total).to_u16() }
+    }
+    let cursor_pos = if w.focus == .Tests || (w.focus != .Code && w.editor_tab == .Tests) {
+        cursor_label(w.tests)
+    } else {
+        cursor_label(w.code)
     }
     let palette: Vec<PaletteEntry> = if w.modal == .Palette { filtered_palette(w) } else { [] }
+    let hist: Vec<HistoryEntry> = []
+    if w.modal == .History {
+        for s in w.history_rows {
+            let a = s.attempt
+            let outcome = a.outcome.replace("-", " ")
+            let assist_col = if a.outcome == "passed" || a.hints > 0 || a.viewed_solution { a.assistance() } else { "—" }
+            hist.push(HistoryEntry {
+                title: terminal.sanitize(s.rep.title),
+                mode: s.rep.mode.label(),
+                skill: s.rep.skill.clone(),
+                outcome: move outcome,
+                assist: move assist_col,
+                elapsed: elapsed(a.active_seconds),
+                ok: a.outcome == "passed",
+                active: a.outcome == "in-progress",
+            })
+        }
+    }
     Chrome {
-        title: move title, context: move context, mode_text: move mode_text, meta: move meta,
-        assist: move assist, assist_ok, timer: move timer, queued: w.queued, demo: w.launch.demo,
-        has_session: w.session.is_some(), done: w.done(), busy: w.busy, tick: w.tick,
-        status: w.status.clone(), toast_kind: w.toast_kind,
+        title: move title, context: move context, mode_text: move mode_text, mode,
+        meta: move meta, assist: move assist, assist_ok, timer: move timer,
+        queued: w.queued, demo: w.launch.demo, has_session: w.session.is_some(),
+        done: w.done(), busy: w.busy, tick: w.tick, status: w.status.clone(),
+        toast_kind: w.toast_kind,
         cue: if w.modal == .None && cols >= 74 { focus_location(w) } else { "" },
-        modal: w.modal, detail: w.detail, focus: w.focus, target: w.target,
-        search: w.search.clone(), palette_query: w.palette_query.clone(), palette_index: w.palette_index,
-        palette: move palette, has_output: !w.output.source.is_empty(),
-        results_empty: w.layout.results.is_empty(), output_empty: w.layout.output.is_empty(),
-        results_scrollable: w.results.rows.len() + 2 > w.layout.results.h.to_u64(),
+        modal: w.modal, detail: w.detail, focus: w.focus, editor_tab: w.editor_tab,
+        results_tab: w.results_tab, split_editors: w.split_editors,
+        brief_hidden: w.brief_hidden, results_open: w.results_open, stale: w.stale,
+        code_dirty: w.code.dirty(), tests_dirty: w.tests.dirty(),
+        code_readonly, tests_state: move tests_state, cursor_pos: move cursor_pos,
+        hints_shown, hints_total, checks_passed, checks_total, pass_permille,
+        target: w.target, search: w.search.clone(),
+        palette_query: w.palette_query.clone(), palette_index: w.palette_index,
+        palette: move palette, history: move hist, history_table: w.history_table,
+        solution_tab: w.solution_tab, has_output: !w.output.source.is_empty(),
     }
 }
 
-priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
-    v.col_keyed("header", tui.Box {
-        width: .Fill,
-        height: .Fixed { cells: 2 },
-        background: th.raised,
-        padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+priv fn tab_item(mut v: tui.View<UiClick>, key_id: str, label_text: str, active: bool, focused: bool,
+    bg: ui.tokens.PackedColor, th: tui.Theme, move click: UiClick) {
+    let tab_bg = if active { th.selected } else { bg }
+    let fg = if active && focused { th.title.foreground }
+        else if active { th.text.foreground }
+        else { th.quiet.foreground }
+    v.row_keyed(key_id, tui.Box {
+        height: .Fixed { cells: 1 },
+        background: tab_bg,
+        hover_background: th.selected,
+        padding: tui.Insets.x(1),
     }) { mut v =>
-        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.raised }) { mut v =>
-            v.text_untrusted(c.title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
-            if c.queued > 0 && !c.demo {
-                v.row_keyed("queue-pill", tui.Box { height: .Fixed { cells: 1 }, background: th.raised, hover_background: th.selected }) { mut v =>
-                    v.text("${c.queued} queued", tui.TextOptions { foreground: th.link.foreground, bold: true })
-                }
-                v.on_click(.RunCommand(.PrepareRep))
-            }
-            v.text_untrusted(c.context, tui.TextOptions { foreground: th.quiet.foreground })
+        v.text(label_text, tui.TextOptions {
+            foreground: fg,
+            bold: active,
+            underline: active && focused,
+        })
+    }
+    v.on_click(move click)
+}
+
+priv fn ghost_chip(mut v: tui.View<UiClick>, key_id: str, label_text: str, fg: ui.tokens.PackedColor,
+    bg: ui.tokens.PackedColor, th: tui.Theme, move click: UiClick, bold: bool = false) {
+    v.row_keyed(key_id, tui.Box {
+        height: .Fixed { cells: 1 },
+        background: bg,
+        hover_background: th.selected,
+    }) { mut v =>
+        v.text(label_text, tui.TextOptions { foreground: fg, bold })
+    }
+    v.on_click(move click)
+}
+
+priv fn primary_button(mut v: tui.View<UiClick>, key_id: str, label_text: str, cmd: Command, th: tui.Theme) {
+    let mono_like = th.depth == .Mono || th.depth == .C16
+    let bg = if mono_like { ui.tokens.PackedColor.default() } else { th.accent.foreground }
+    let fg = if mono_like { ui.tokens.PackedColor.default() }
+        else if !th.base.is_default() { th.base } else { th.sunken }
+    v.button(key_id, label_text, .RunCommand(cmd), tui.ButtonOptions {
+        foreground: fg,
+        background: bg,
+        padding: tui.Insets.x(1),
+        emphasis: .Primary,
+        bold: true,
+        reverse: mono_like,
+    })
+}
+
+priv fn action_chip(mut v: tui.View<UiClick>, key_id: str, shortcut: str, label_text: str, cmd: Command, th: tui.Theme) {
+    v.row_keyed(key_id, tui.Box {
+        height: .Fixed { cells: 1 },
+        background: th.raised,
+        hover_background: th.selected,
+    }) { mut v =>
+        v.rich(tui.TextOptions { background: th.raised }) { mut v =>
+            v.span(shortcut, tui.Style { foreground: th.link.foreground, bold: true })
+            v.span(" ", tui.Style { foreground: th.quiet.foreground })
+            v.span(label_text, tui.Style { foreground: th.quiet.foreground })
         }
-        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.raised }) { mut v =>
-            v.rich(tui.TextOptions { width: .Fill, background: th.raised }) { mut v =>
-                if !c.mode_text.is_empty() {
-                    v.span(c.mode_text, tui.Style { foreground: th.link.foreground, bold: true })
+    }
+    v.on_click(.RunCommand(cmd))
+}
+
+priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64) {
+    v.row_keyed("header", tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 1 },
+        gap: 1,
+        background: th.raised,
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.text("◆", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+        v.text_untrusted(c.title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+        if !c.mode_text.is_empty() {
+            let mp = mode_pen(c.mode, th)
+            v.badge(c.mode_text, tui.Style { foreground: mp.foreground, background: th.selected, bold: true })
+        }
+        if cols >= 88 {
+            v.text(c.meta, tui.TextOptions { foreground: th.quiet.foreground })
+        }
+        if !c.assist.is_empty() && cols >= 80 {
+            let ap = if c.assist_ok { th.ok } else { th.warn }
+            v.badge(c.assist, tui.Style { foreground: ap.foreground, background: th.selected, bold: c.assist_ok })
+        }
+        if c.queued > 0 && !c.demo {
+            v.row_keyed("queue-pill", tui.Box { height: .Fixed { cells: 1 }, background: th.raised, hover_background: th.selected }) { mut v =>
+                v.badge("${c.queued} queued", tui.Style { foreground: th.link.foreground, background: th.selected, bold: true })
+            }
+            v.on_click(.RunCommand(.PrepareRep))
+        }
+        if c.demo {
+            let badge_text = if cols >= 96 { c.context.clone() } else { "Preview" }
+            v.text(badge_text, tui.TextOptions { foreground: th.warn.foreground })
+        } else if cols >= 108 {
+            v.text_untrusted(c.context, tui.TextOptions { foreground: th.faint.foreground })
+        }
+        if !c.timer.is_empty() {
+            v.text(c.timer, tui.TextOptions { foreground: th.quiet.foreground })
+        }
+    }
+}
+
+priv fn build_empty_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    let title = if c.detail == .Failure { "Could not prepare a rep" } else { "New rep" }
+    let title_fg = if c.detail == .Failure { th.danger.foreground } else { th.title.foreground }
+    let border_fg = if c.detail == .Failure { th.danger.foreground } else { th.border }
+    v.col_keyed("card-empty", tui.Box {
+        width: .Fill,
+        height: .Fill,
+        background: th.base,
+        border: .Rounded,
+        border_color: border_fg,
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+            v.text(title, tui.TextOptions { foreground: title_fg, bold: true, width: .Fill })
+            if !c.busy {
+                primary_button(mut v, "empty-retry", "F6 Retry", .NextRep, th)
+                ghost_chip(mut v, "empty-hist", "F7 History", th.link.foreground, th.base, th, .RunCommand(.ToggleHistory), true)
+            }
+        }
+        v.divider(tui.DividerOptions { foreground: border_fg, border: .Single })
+        v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: th.base })
+    }
+}
+
+priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    let focused = c.focus == .Results || c.focus == .Output
+    let border_fg = if c.detail == .Failure { th.danger.foreground }
+        else if c.done && !c.stale { th.ok.foreground }
+        else if focused { th.border_focus }
+        else { th.border }
+    let bg = th.base
+    let pct: u8 = if focused { 44 } else { 36 }
+    let res_label = if c.detail == .Failure { "Error" }
+        else if c.stale { "Previous run" }
+        else if c.done { "Rep complete" }
+        else { "Results" }
+    let out_label = if c.stale { "Previous output" }
+        else if c.has_output { "Output ●" }
+        else { "Output" }
+    v.col_keyed("card-results", tui.Box {
+        width: .Fill,
+        height: .Percent { percent: pct },
+        min_height: 7,
+        background: bg,
+        border: .Rounded,
+        border_color: border_fg,
+        padding: tui.Insets.x(1),
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: bg }) { mut v =>
+            tab_item(mut v, "tab-results", res_label, c.results_tab == .Results, c.focus == .Results, bg, th, .FocusPane(.Results))
+            if c.detail == .Checks {
+                tab_item(mut v, "tab-output", out_label, c.results_tab == .Output, c.focus == .Output, bg, th, .FocusPane(.Output))
+            }
+            if c.detail == .Checks && c.checks_total > 0 {
+                let all_ok = c.checks_passed == c.checks_total
+                let bar_fg = if all_ok { th.ok.foreground } else { th.danger.foreground }
+                v.progress(tui.ProgressOptions {
+                    foreground: bar_fg,
+                    track_color: th.border,
+                    width: .Fixed { cells: 8 },
+                    permille: c.pass_permille,
+                })
+                v.badge("${c.checks_passed}/${c.checks_total} passed", tui.Style {
+                    foreground: bar_fg,
+                    background: th.raised,
+                    bold: true,
+                })
+            }
+            v.spacer(.Fill, .Fixed { cells: 1 })
+            ghost_chip(mut v, "btn-close-results", "×", th.quiet.foreground, bg, th, .RunCommand(.CloseResults))
+        }
+        v.divider(tui.DividerOptions { foreground: border_fg, border: .Single })
+        if c.results_tab == .Output && c.detail == .Checks {
+            v.canvas("output-body", tui.CanvasOptions { tag: CANVAS_OUTPUT, width: .Fill, height: .Fill, background: bg })
+        } else {
+            v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: bg })
+        }
+    }
+}
+
+priv fn build_wide_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    v.row(tui.Box { width: .Fill, height: .Fill, gap: 1, background: th.sunken }) { mut v =>
+        if !c.brief_hidden {
+            let brief_focused = c.focus == .Brief
+            let brief_border = if brief_focused { th.border_focus } else { th.border }
+            v.col_keyed("card-brief", tui.Box {
+                width: .Percent { percent: 41 },
+                height: .Fill,
+                background: th.base,
+                border: .Rounded,
+                border_color: brief_border,
+                padding: tui.Insets.x(1),
+            }) { mut v =>
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+                    v.row_keyed("tab-brief", tui.Box { height: .Fixed { cells: 1 }, gap: 1, background: th.base, hover_background: th.selected }) { mut v =>
+                        if brief_focused {
+                            v.text("●", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+                        }
+                        v.text("Brief", tui.TextOptions {
+                            foreground: if brief_focused { th.title.foreground } else { th.text.foreground },
+                            bold: true,
+                        })
+                    }
+                    v.on_click(.FocusPane(.Brief))
+                    if c.hints_shown > 0 {
+                        v.badge("${c.hints_shown}/${c.hints_total} hints", tui.Style {
+                            foreground: th.warn.foreground,
+                            background: th.raised,
+                        })
+                    }
+                    v.spacer(.Fill, .Fixed { cells: 1 })
+                    v.text("Alt+1", tui.TextOptions { foreground: th.faint.foreground })
+                    ghost_chip(mut v, "btn-hide-brief", "Hide", th.quiet.foreground, th.base, th, .RunCommand(.ToggleBrief))
                 }
-                v.span(c.meta, tui.Style { foreground: th.quiet.foreground })
+                v.divider(tui.DividerOptions { foreground: brief_border, border: .Single })
+                v.canvas("brief-body", tui.CanvasOptions { tag: CANVAS_BRIEF, width: .Fill, height: .Fill, background: th.base })
             }
-            if !c.assist.is_empty() {
-                let pen = if c.assist_ok { th.ok } else { th.warn }
-                v.text(c.assist, tui.TextOptions { foreground: pen.foreground, bold: c.assist_ok })
+        }
+        v.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken }) { mut v =>
+            let ed_focused = c.focus == .Code || c.focus == .Tests
+            let ed_border = if ed_focused { th.border_focus } else { th.border }
+            let code_label = if c.code_readonly { "Code (RO)" }
+                else if c.code_dirty { "Code ●" }
+                else { "Code" }
+            let tests_label = if c.tests_dirty { "Tests ●" } else { "Tests" }
+            let code_active = c.split_editors || c.editor_tab == .Code
+            let tests_active = c.split_editors || c.editor_tab == .Tests
+            v.col_keyed("card-editor", tui.Box {
+                width: .Fill,
+                height: .Fill,
+                background: th.base,
+                border: .Rounded,
+                border_color: ed_border,
+                padding: tui.Insets.x(1),
+            }) { mut v =>
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+                    tab_item(mut v, "tab-code", code_label, code_active && (!c.split_editors || c.focus == .Code),
+                        c.focus == .Code, th.base, th, .FocusPane(.Code))
+                    tab_item(mut v, "tab-tests", tests_label, tests_active && (!c.split_editors || c.focus == .Tests),
+                        c.focus == .Tests, th.base, th, .FocusPane(.Tests))
+                    if c.code_readonly && !c.tests_dirty {
+                        v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                    } else if (c.editor_tab == .Code && c.code_dirty) || (c.editor_tab == .Tests && c.tests_dirty) || (c.split_editors && (c.code_dirty || c.tests_dirty)) {
+                        v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                    } else if !c.tests_state.is_empty() && !c.split_editors && c.editor_tab == .Tests {
+                        v.badge(c.tests_state, tui.Style { foreground: th.quiet.foreground, background: th.raised })
+                    }
+                    v.spacer(.Fill, .Fixed { cells: 1 })
+                    if c.brief_hidden {
+                        ghost_chip(mut v, "btn-show-brief", "+ Brief", th.link.foreground, th.base, th, .RunCommand(.ToggleBrief), true)
+                    }
+                    ghost_chip(mut v, "btn-split", if c.split_editors { "Tabs" } else { "Split" },
+                        th.quiet.foreground, th.base, th, .RunCommand(.ToggleSplit))
+                    if ed_focused {
+                        v.text(c.cursor_pos, tui.TextOptions { foreground: th.faint.foreground })
+                    }
+                }
+                v.divider(tui.DividerOptions { foreground: ed_border, border: .Single })
+                if c.split_editors {
+                    v.col(tui.Box { width: .Fill, height: .Fill, background: th.base }) { mut v =>
+                        v.canvas("code-body", tui.CanvasOptions {
+                            tag: CANVAS_CODE, width: .Fill, height: .FillWeight { weight: 6 }, background: th.base,
+                        })
+                        v.row_keyed("split-tests-bar", tui.Box {
+                            width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+                            background: th.raised, hover_background: th.selected, padding: tui.Insets.x(1),
+                        }) { mut v =>
+                            let t_fg = if c.focus == .Tests { th.title.foreground } else { th.quiet.foreground }
+                            v.text(tests_label, tui.TextOptions { foreground: t_fg, bold: c.focus == .Tests })
+                            if !c.tests_state.is_empty() {
+                                v.text(c.tests_state, tui.TextOptions { foreground: th.warn.foreground })
+                            }
+                            v.spacer(.Fill, .Fixed { cells: 1 })
+                            v.text("Alt+3", tui.TextOptions { foreground: th.faint.foreground })
+                        }
+                        v.on_click(.FocusPane(.Tests))
+                        v.canvas("tests-body", tui.CanvasOptions {
+                            tag: CANVAS_TESTS, width: .Fill, height: .FillWeight { weight: 4 }, background: th.base,
+                        })
+                    }
+                } else if c.editor_tab == .Tests {
+                    v.canvas("tests-body", tui.CanvasOptions { tag: CANVAS_TESTS, width: .Fill, height: .Fill, background: th.base })
+                } else {
+                    v.canvas("code-body", tui.CanvasOptions { tag: CANVAS_CODE, width: .Fill, height: .Fill, background: th.base })
+                }
             }
-            if !c.timer.is_empty() {
-                v.text(c.timer, tui.TextOptions { foreground: th.quiet.foreground })
+            if c.results_open {
+                build_results_card(mut v, c, th)
             }
         }
     }
 }
 
-priv fn focus_location(w: Workspace) -> str {
-    let .Some(s) = w.session else { return "" }
-    match w.focus {
-        .Brief => "Reading Brief · Alt+↑/↓ scroll · Alt+2 Code · Alt+3 Tests"
-        .Code => if s.rep.mode == .Test { "Viewing Code (read-only) · Alt+3 Tests to write assertions" }
-            else { "Editing Code · F5/Ctrl+R run · Ctrl+K commands" }
-        .Tests => "Editing Tests · F5/Ctrl+R run · Ctrl+K commands"
-        .Results => if w.detail == .History { "Viewing History · ↑/↓ scroll · Esc back" }
-            else if w.detail == .Reference { "Viewing Solution · ↑/↓ scroll · Esc back" }
-            else { "Viewing Results · Alt+O Output · Esc back to editor" }
-        .Output => "Viewing Output · Alt+O Results · Esc back to editor"
+priv fn build_compact_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    let reading_results = c.focus == .Results || c.focus == .Output
+    let split_drawer = c.results_open && !reading_results
+    let border_fg = if c.focus == .Results && c.detail == .Failure { th.danger.foreground }
+        else if c.focus == .Results && c.done && !c.stale { th.ok.foreground }
+        else { th.border_focus }
+    let code_label = if c.code_readonly { "Code (RO)" }
+        else if c.code_dirty { "Code ●" }
+        else { "Code" }
+    let tests_label = if c.tests_dirty { "Tests ●" } else { "Tests" }
+    let res_label = if c.detail == .Failure { "Error" }
+        else if c.stale { "Previous run" }
+        else if c.done { "Rep complete" }
+        else { "Results" }
+    let out_label = if c.stale { "Previous output" } else { "Output" }
+    v.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken }) { mut v =>
+        v.col_keyed("card-compact", tui.Box {
+            width: .Fill,
+            height: .Fill,
+            background: th.base,
+            border: .Rounded,
+            border_color: border_fg,
+            padding: tui.Insets.x(1),
+        }) { mut v =>
+            v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+                tab_item(mut v, "tab-brief", "Brief", c.focus == .Brief, c.focus == .Brief, th.base, th, .FocusPane(.Brief))
+                tab_item(mut v, "tab-code", code_label, c.focus == .Code, c.focus == .Code, th.base, th, .FocusPane(.Code))
+                tab_item(mut v, "tab-tests", tests_label, c.focus == .Tests, c.focus == .Tests, th.base, th, .FocusPane(.Tests))
+                if reading_results {
+                    tab_item(mut v, "tab-results", res_label, c.focus == .Results, c.focus == .Results, th.base, th, .FocusPane(.Results))
+                    if c.detail == .Checks && (c.has_output || c.focus == .Output) {
+                        tab_item(mut v, "tab-output", out_label, c.focus == .Output, c.focus == .Output, th.base, th, .FocusPane(.Output))
+                    }
+                }
+                v.spacer(.Fill, .Fixed { cells: 1 })
+                if c.focus == .Code && c.code_readonly {
+                    v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                } else if (c.focus == .Code && c.code_dirty) || (c.focus == .Tests && c.tests_dirty) {
+                    v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                } else if c.focus == .Results && c.detail == .Checks && c.checks_total > 0 {
+                    let pen = if c.checks_passed == c.checks_total { th.ok } else { th.danger }
+                    v.text("${c.checks_passed}/${c.checks_total} passed", tui.TextOptions { foreground: pen.foreground, bold: true })
+                } else if c.focus == .Code || c.focus == .Tests {
+                    v.text(c.cursor_pos, tui.TextOptions { foreground: th.faint.foreground })
+                }
+            }
+            v.divider(tui.DividerOptions { foreground: border_fg, border: .Single })
+            match c.focus {
+                .Brief => v.canvas("brief-body", tui.CanvasOptions { tag: CANVAS_BRIEF, width: .Fill, height: .Fill, background: th.base })
+                .Code => v.canvas("code-body", tui.CanvasOptions { tag: CANVAS_CODE, width: .Fill, height: .Fill, background: th.base })
+                .Tests => v.canvas("tests-body", tui.CanvasOptions { tag: CANVAS_TESTS, width: .Fill, height: .Fill, background: th.base })
+                .Results => v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: th.base })
+                .Output => v.canvas("output-body", tui.CanvasOptions { tag: CANVAS_OUTPUT, width: .Fill, height: .Fill, background: th.base })
+            }
+        }
+        if split_drawer {
+            let drawer_border = if c.detail == .Failure { th.danger.foreground }
+                else if c.done && !c.stale { th.ok.foreground }
+                else { th.border }
+            v.col_keyed("card-compact-results", tui.Box {
+                width: .Fill,
+                height: .Fixed { cells: 8 },
+                background: th.base,
+                border: .Rounded,
+                border_color: drawer_border,
+                padding: tui.Insets.x(1),
+            }) { mut v =>
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+                    tab_item(mut v, "tab-results", res_label, c.results_tab == .Results, false, th.base, th, .FocusPane(.Results))
+                    if c.detail == .Checks && c.has_output {
+                        tab_item(mut v, "tab-output", out_label, c.results_tab == .Output, false, th.base, th, .FocusPane(.Output))
+                    }
+                    if c.detail == .Checks && c.checks_total > 0 {
+                        let all_ok = c.checks_passed == c.checks_total
+                        let bar_fg = if all_ok { th.ok.foreground } else { th.danger.foreground }
+                        v.badge("${c.checks_passed}/${c.checks_total} passed", tui.Style {
+                            foreground: bar_fg, background: th.raised, bold: true,
+                        })
+                    }
+                    v.spacer(.Fill, .Fixed { cells: 1 })
+                    ghost_chip(mut v, "btn-close-results", "×", th.quiet.foreground, th.base, th, .RunCommand(.CloseResults))
+                }
+                v.divider(tui.DividerOptions { foreground: drawer_border, border: .Single })
+                if c.results_tab == .Output && c.detail == .Checks {
+                    v.canvas("output-body", tui.CanvasOptions { tag: CANVAS_OUTPUT, width: .Fill, height: .Fill, background: th.base })
+                } else {
+                    v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: th.base })
+                }
+            }
+        }
     }
 }
 
@@ -382,7 +796,7 @@ priv fn build_toast_strip(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
         let frame = tui.kit.spinner_glyph(c.tick / 100_000_000)
         v.row_keyed("toast", tui.Box {
             width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
-            background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+            background: th.raised, padding: tui.Insets.x(1),
         }) { mut v =>
             v.text(frame, tui.TextOptions { foreground: th.accent.foreground, bold: true })
             v.text_untrusted(c.status, tui.TextOptions { foreground: th.link.foreground, bold: true, width: .Fill })
@@ -393,7 +807,7 @@ priv fn build_toast_strip(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
         let pen = toast_pen(c.toast_kind, th)
         v.row_keyed("toast", tui.Box {
             width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
-            background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+            background: th.raised, padding: tui.Insets.x(1),
         }) { mut v =>
             v.text(toast_icon(c.toast_kind), tui.TextOptions { foreground: pen.foreground, bold: true })
             v.text_untrusted(c.status, tui.TextOptions { foreground: pen.foreground, bold: true, width: .Fill })
@@ -402,7 +816,7 @@ priv fn build_toast_strip(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
     }
     v.row_keyed("toast", tui.Box {
         width: .Fill, height: .Fixed { cells: 1 },
-        background: th.base, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+        background: th.sunken, padding: tui.Insets.x(1),
     }) { mut v =>
         if !c.cue.is_empty() {
             v.text(c.cue, tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
@@ -418,10 +832,10 @@ priv fn build_action_bar(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, col
         let query_node = tui.engine.NO_NODE
         v.row_keyed("find-bar", tui.Box {
             width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
-            background: th.overlay, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+            background: th.overlay, padding: tui.Insets.x(1),
         }) { mut v =>
             v.text("Find in $target_name", tui.TextOptions { foreground: th.accent.foreground, bold: true })
-            let max_q = remaining(cols, std.text.str_width("Find in $target_name") + std.text.str_width(help) + 8)
+            let max_q = remaining(cols, std.text.str_width("Find in $target_name") + std.text.str_width(help) + 6)
             let shown = ui.tokens.fit(c.search, std.num.max(8, max_q), .Left)
             v.text_untrusted(shown, tui.TextOptions { foreground: th.title.foreground, background: th.sunken, width: .Fill })
             query_node = v.last_node
@@ -431,46 +845,45 @@ priv fn build_action_bar(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, col
     }
     v.row_keyed("footer", tui.Box {
         width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
-        background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+        background: th.raised, padding: tui.Insets.x(1),
     }) { mut v =>
         if c.busy {
-            action_chip(mut v, "act-cancel", "Esc", "Cancel", .CancelJob, th, true)
-        } else {
-            let reading = c.focus == .Results && (c.detail == .History || c.detail == .Reference)
-            if reading {
-                action_chip(mut v, "act-back", "Esc", "Back", .ReturnFocus, th, true)
-                if c.results_scrollable {
-                    v.text("↑/↓ Scroll", tui.TextOptions { foreground: th.quiet.foreground })
+            primary_button(mut v, "act-cancel", "Esc Cancel", .CancelJob, th)
+        } else if !c.has_session {
+            primary_button(mut v, "act-retry", "F6 Retry", .NextRep, th)
+            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+        } else if c.done && c.demo {
+            primary_button(mut v, "act-sol", "F4 Solution", .ToggleSolution, th)
+            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+        } else if c.done {
+            primary_button(mut v, "act-next", "F6 Next", .NextRep, th)
+            action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th)
+            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+        } else if cols >= 100 {
+            primary_button(mut v, "act-run", "F5 Run", .RunChecks, th)
+            action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+            action_chip(mut v, "act-cmds", "Ctrl+K", "Commands", .OpenPalette, th)
+            if c.results_open && c.has_output && c.detail == .Checks {
+                if c.results_tab == .Output {
+                    action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
+                } else {
+                    action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
                 }
-            } else if !c.has_session {
-                action_chip(mut v, "act-retry", "F6", "Retry", .NextRep, th, true)
-                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
-            } else if c.done && c.demo {
-                action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th, true)
-                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
-            } else if c.done {
-                action_chip(mut v, "act-next", "F6", "Next", .NextRep, th, true)
-                action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th)
-                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
-            } else if c.focus == .Output && c.results_empty {
-                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
-                action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
-                action_chip(mut v, "act-back", "Esc", "Back", .ReturnFocus, th)
-            } else if c.detail == .Checks && c.output_empty && c.has_output {
-                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
-                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
-                action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
-            } else if cols >= 100 {
-                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
-                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
-                action_chip(mut v, "act-cmds", "Ctrl+K", "Commands", .OpenPalette, th)
-                action_chip(mut v, "act-find", "Ctrl+F", "Find", .FindInEditor, th)
-                action_chip(mut v, "act-ext", "F3", "Editor", .ExternalEditor, th)
-            } else {
-                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
-                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
-                action_chip(mut v, "act-cmds", "Ctrl+K", "Cmds", .OpenPalette, th)
             }
+            action_chip(mut v, "act-split", "Alt+S", if c.split_editors { "Tabs" } else { "Split" }, .ToggleSplit, th)
+            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+        } else {
+            primary_button(mut v, "act-run", "F5 Run", .RunChecks, th)
+            if c.results_open && c.has_output && c.detail == .Checks {
+                if c.focus == .Output {
+                    action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
+                } else {
+                    action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
+                }
+            } else {
+                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+            }
+            action_chip(mut v, "act-cmds", "Ctrl+K", "Cmds", .OpenPalette, th)
         }
         v.spacer(.Fill, .Fixed { cells: 1 })
         action_chip(mut v, "act-help", "F10", "Help", .ShowShortcuts, th)
@@ -486,7 +899,7 @@ priv fn build_palette_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
     let max_list = remaining(rows, 10)
     let visible = std.num.min(total, std.num.max(3, std.num.min(10, max_list)))
     let start = if selected >= visible { selected + 1 - visible } else { 0 }
-    let width = std.num.min(64, remaining(cols, 4))
+    let width = std.num.min(68, remaining(cols, 4))
     let query_node = tui.engine.NO_NODE
     v.overlay("palette", tui.Overlay {
         width: .Fixed { cells: width.to_u16() },
@@ -495,23 +908,23 @@ priv fn build_palette_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
         background: th.overlay,
         border: .Rounded,
         border_color: th.border_focus,
-        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        padding: tui.Insets.x(1),
         anchor: .Center,
         backdrop: true,
-        backdrop_alpha: 130,
+        backdrop_alpha: 135,
         trap_focus: true,
     }) { mut v =>
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
             v.text("Commands", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
-            v.text("Esc Close", tui.TextOptions { foreground: th.quiet.foreground })
+            ghost_chip(mut v, "pal-close", "Esc Close", th.quiet.foreground, th.overlay, th, .DismissModal)
         }
         v.row_keyed("palette-query", tui.Box {
             width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
-            background: th.sunken, padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+            background: th.sunken, padding: tui.Insets.x(1),
         }) { mut v =>
             v.text("›", tui.TextOptions { foreground: th.accent.foreground, bold: true })
             if c.palette_query.is_empty() {
-                v.text("Type a command (run, hint, output, solution…)", tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+                v.text("Type a command (run, hint, split, zen, solution…)", tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
             } else {
                 v.text_untrusted(c.palette_query, tui.TextOptions { foreground: th.title.foreground, width: .Fill })
             }
@@ -559,6 +972,221 @@ priv fn build_palette_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
     query_node
 }
 
+priv fn build_history_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) {
+    let w = std.num.min(88, remaining(cols, 4))
+    let h = std.num.min(22, remaining(rows, 2))
+    let view_rows = history_view_rows(rows)
+    let st = c.history_table
+    let total = c.history.len()
+    st.clamp(total, view_rows)
+    let wide_table = w >= 74
+    v.overlay("history", tui.Overlay {
+        width: .Fixed { cells: w.to_u16() },
+        height: .Fixed { cells: h.to_u16() },
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.border_focus,
+        padding: tui.Insets.x(1),
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 135,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.overlay }) { mut v =>
+            v.text("History", tui.TextOptions { foreground: th.title.foreground, bold: true })
+            let count = if total == 1 { "1 attempt" } else { "$total attempts" }
+            v.badge(count, tui.Style { foreground: th.quiet.foreground, background: th.raised })
+            v.spacer(.Fill, .Fixed { cells: 1 })
+            ghost_chip(mut v, "hist-close", "Esc Close", th.accent.foreground, th.overlay, th, .DismissModal, true)
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        if total == 0 {
+            v.col(tui.Box { width: .Fill, height: .Fill, justify: .Center, align: .Center, background: th.overlay }) { mut v =>
+                v.text("No practice recorded yet.", tui.TextOptions { foreground: th.quiet.foreground, bold: true })
+                v.text("Complete or start an exercise to build history.", tui.TextOptions { foreground: th.faint.foreground })
+            }
+        } else {
+            let cols_spec: Vec<tui.kit.TableCol> = if wide_table {
+                [
+                    tui.kit.TableCol { title: "Exercise", width: .Fill, sortable: false },
+                    tui.kit.TableCol { title: "Mode", width: .Fixed { cells: 5 }, sortable: false },
+                    tui.kit.TableCol { title: "Skill", width: .Hug, sortable: false },
+                    tui.kit.TableCol { title: "Outcome", width: .Hug, sortable: false },
+                    tui.kit.TableCol { title: "Assist", width: .Hug, sortable: false },
+                    tui.kit.TableCol { title: "Time", width: .Fixed { cells: 5 }, align: .End, sortable: false },
+                ]
+            } else {
+                [
+                    tui.kit.TableCol { title: "Exercise", width: .Fill, sortable: false },
+                    tui.kit.TableCol { title: "Mode", width: .Fixed { cells: 5 }, sortable: false },
+                    tui.kit.TableCol { title: "Outcome", width: .Hug, sortable: false },
+                    tui.kit.TableCol { title: "Time", width: .Fixed { cells: 5 }, align: .End, sortable: false },
+                ]
+            }
+            let raw_rows: Vec<Vec<str>> = []
+            for item in c.history {
+                if wide_table {
+                    raw_rows.push([item.title.clone(), item.mode.clone(), item.skill.clone(), item.outcome.clone(), item.assist.clone(), item.elapsed.clone()])
+                } else {
+                    raw_rows.push([item.title.clone(), item.mode.clone(), item.outcome.clone(), item.elapsed.clone()])
+                }
+            }
+            let resolved = tui.kit.table_resolve_widths(cols_spec, raw_rows, st)
+            tui.kit.table_header(mut v, "hist-head", resolved, st, 1)
+            let (first, end) = st.visible_bounds(total, view_rows)
+            v.col(tui.Box { width: .Fill, height: .Fill, background: th.overlay }) { mut v =>
+                for i in first..end {
+                    let item = c.history[i]
+                    let is_sel = i == st.selected
+                    let title_fg = if is_sel { th.title.foreground } else { th.text.foreground }
+                    let title_attr = if is_sel { ui.tokens.ATTR_BOLD } else { 0u16 }
+                    let out_fg = if item.ok { th.ok.foreground }
+                        else if item.active { th.link.foreground }
+                        else { th.warn.foreground }
+                    tui.kit.table_row(mut v, i, is_sel, 1) { mut v =>
+                        tui.kit.table_cell(mut v, item.title, resolved[0], title_fg, title_attr)
+                        tui.kit.table_cell(mut v, item.mode, resolved[1], th.link.foreground, 0)
+                        if wide_table {
+                            tui.kit.table_cell(mut v, item.skill, resolved[2], th.quiet.foreground, 0)
+                            tui.kit.table_cell(mut v, item.outcome, resolved[3], out_fg, if item.ok { ui.tokens.ATTR_BOLD } else { 0 })
+                            tui.kit.table_cell(mut v, item.assist, resolved[4], th.quiet.foreground, 0)
+                            tui.kit.table_cell(mut v, item.elapsed, resolved[5], th.faint.foreground, 0)
+                        } else {
+                            tui.kit.table_cell(mut v, item.outcome, resolved[2], out_fg, if item.ok { ui.tokens.ATTR_BOLD } else { 0 })
+                            tui.kit.table_cell(mut v, item.elapsed, resolved[3], th.faint.foreground, 0)
+                        }
+                    }
+                    v.on_click(.SelectHistory(i))
+                }
+            }
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            let hint = if total > 0 { "↑/↓ Select   ${st.selected + 1} of $total" } else { "Esc Close" }
+            v.text(hint, tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+            v.text("spar history for IDs", tui.TextOptions { foreground: th.faint.foreground })
+        }
+    }
+    v.on_backdrop_click(.DismissModal)
+}
+
+priv fn build_solution_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) {
+    let w = std.num.min(96, remaining(cols, 4))
+    let h = std.num.min(28, remaining(rows, 2))
+    let full_tabs = w >= 72
+    v.overlay("solution-view", tui.Overlay {
+        width: .Fixed { cells: w.to_u16() },
+        height: .Fixed { cells: h.to_u16() },
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.border_focus,
+        padding: tui.Insets.x(1),
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 140,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.overlay }) { mut v =>
+            v.text("Solution", tui.TextOptions { foreground: th.title.foreground, bold: true })
+            tab_item(mut v, "sol-tab-0", if full_tabs { "1 Reference" } else { "1 Code" }, c.solution_tab == 0, true, th.overlay, th, .SelectSolutionTab(0))
+            tab_item(mut v, "sol-tab-1", if full_tabs { "2 Reference tests" } else { "2 Tests" }, c.solution_tab == 1, true, th.overlay, th, .SelectSolutionTab(1))
+            tab_item(mut v, "sol-tab-2", if full_tabs { "3 Explanation" } else { "3 Notes" }, c.solution_tab == 2, true, th.overlay, th, .SelectSolutionTab(2))
+            v.spacer(.Fill, .Fixed { cells: 1 })
+            ghost_chip(mut v, "sol-close", "Esc Close", th.accent.foreground, th.overlay, th, .DismissModal, true)
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        v.canvas("solution-body", tui.CanvasOptions { tag: CANVAS_SOLUTION, width: .Fill, height: .Fill, background: th.overlay })
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            v.text("1/2/3 or Tab Switch   ↑/↓ Scroll", tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+            v.text("Esc Back", tui.TextOptions { foreground: th.faint.foreground })
+        }
+    }
+    v.on_backdrop_click(.DismissModal)
+}
+
+priv fn build_solution_confirm_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64) {
+    let w = std.num.min(54, remaining(cols, 4))
+    let mono_like = th.depth == .Mono || th.depth == .C16
+    let ok_bg = if mono_like { ui.tokens.PackedColor.default() } else { th.accent.foreground }
+    let ok_fg = if mono_like { ui.tokens.PackedColor.default() }
+        else if !th.base.is_default() { th.base } else { th.sunken }
+    v.overlay("confirm-solution", tui.Overlay {
+        width: .Fixed { cells: w.to_u16() },
+        height: .Hug,
+        gap: 1,
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.warn.foreground,
+        padding: tui.Insets.xy(2, 1),
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 135,
+        trap_focus: true,
+    }) { mut v =>
+        v.text("Reveal solution?", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+        v.text("This counts as assisted practice. Once revealed, you can reopen it anytime.", tui.TextOptions {
+            foreground: th.text.foreground, width: .Fill, wrap: true,
+        })
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, justify: .End, background: th.overlay }) { mut v =>
+            v.button("sol-cancel", "Esc Cancel", .DismissModal, tui.ButtonOptions {
+                foreground: th.text.foreground, background: th.raised, padding: tui.Insets.x(1),
+            })
+            v.button("sol-ok", "Enter Reveal", .ConfirmSolution, tui.ButtonOptions {
+                foreground: ok_fg, background: ok_bg, padding: tui.Insets.x(1),
+                emphasis: .Primary, bold: true, reverse: mono_like,
+            })
+        }
+    }
+    v.on_backdrop_click(.DismissModal)
+}
+
+priv fn build_replace_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64) {
+    let w = std.num.min(60, remaining(cols, 4))
+    v.overlay("replace-modal", tui.Overlay {
+        width: .Fixed { cells: w.to_u16() },
+        height: .Hug,
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.warn.foreground,
+        padding: tui.Insets.x(1),
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 135,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            v.text("Replace this rep?", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+            ghost_chip(mut v, "rep-cancel", "Esc Cancel", th.quiet.foreground, th.overlay, th, .DismissModal)
+        }
+        v.text("Choosing a reason ends this attempt and guides the next rep.", tui.TextOptions {
+            foreground: th.quiet.foreground, width: .Fill,
+        })
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        let choices: Vec<(u8, str, str, str)> = [
+            (1, "1", "Too large", "Takes longer than my session"),
+            (2, "2", "Unclear", "Requirements or examples are ambiguous"),
+            (3, "3", "Broken", "Tests or starter code have an issue"),
+            (4, "4", "Too easy", "Already comfortable with this pattern"),
+        ]
+        for item in choices {
+            let (n, num, title, desc) = item
+            v.row_keyed("rep-$n", tui.Box {
+                width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+                background: th.overlay, hover_background: th.selected, padding: tui.Insets.x(1),
+            }) { mut v =>
+                v.badge(num, tui.Style { foreground: th.accent.foreground, background: th.raised, bold: true })
+                v.text(title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fixed { cells: 10 } })
+                v.text(desc, tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+            }
+            v.on_click(.ReplaceWith(n))
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        v.text("Press 1–4 or click a reason", tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+    }
+    v.on_backdrop_click(.DismissModal)
+}
+
 priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, rows: u64) {
     let w = std.num.min(cols, 66)
     let h = std.num.min(rows, 22)
@@ -568,7 +1196,7 @@ priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, r
         background: th.overlay,
         border: .Rounded,
         border_color: th.border_focus,
-        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        padding: tui.Insets.x(1),
         anchor: .Center,
         backdrop: true,
         backdrop_alpha: 140,
@@ -576,15 +1204,12 @@ priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, r
     }) { mut v =>
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
             v.text("Shortcuts", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
-            v.row_keyed("help-close", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
-                v.text("Esc Close", tui.TextOptions { foreground: th.accent.foreground, bold: true })
-            }
-            v.on_click(.DismissModal)
+            ghost_chip(mut v, "help-close", "Esc Close", th.accent.foreground, th.overlay, th, .DismissModal, true)
         }
         v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
         for line in HELP.split("\n") {
             let trimmed = line.trim()
-            if trimmed == "Practice" || trimmed == "Navigation" || trimmed == "Editing" {
+            if trimmed == "Practice" || trimmed == "Layout & Navigation" || trimmed == "Editing" {
                 v.text(trimmed, tui.TextOptions { foreground: th.link.foreground, bold: true, width: .Fill })
             } else {
                 v.text(line, tui.TextOptions { foreground: th.text.foreground, width: .Fill })
@@ -594,161 +1219,77 @@ priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, r
     v.on_backdrop_click(.DismissModal)
 }
 
-priv fn build_confirm_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) {
-    let reveal = c.modal == .Solution
-    let title = if reveal { "Reveal solution?" } else { "Replace this rep?" }
-    let detail = if reveal { "This counts as assisted practice." } else { "Choosing a reason ends this attempt." }
-    v.overlay("confirm", tui.Overlay {
-        width: .Fixed { cells: (cols - 2).to_u16() },
-        height: .Fixed { cells: 4 },
-        anchor: .Absolute,
-        offset_x: 1,
-        offset_y: remaining(rows, 5).to_i16(),
-        background: th.overlay,
-        border: .Rounded,
-        border_color: th.warn.foreground,
-        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
-        backdrop: false,
-        trap_focus: true,
-    }) { mut v =>
-        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.overlay }) { mut v =>
-            v.text(title, tui.TextOptions { foreground: th.title.foreground, bold: true })
-            v.text(detail, tui.TextOptions { foreground: if reveal { th.warn.foreground } else { th.quiet.foreground }, width: .Fill })
-        }
-        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.overlay }) { mut v =>
-            if reveal {
-                v.row_keyed("confirm-ok", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
-                    v.rich(tui.TextOptions { background: th.overlay }) { mut v =>
-                        v.span("Enter", tui.Style { foreground: th.accent.foreground, bold: true })
-                        v.span(" Reveal", tui.Style { foreground: th.title.foreground, bold: true })
-                    }
-                }
-                v.on_click(.ConfirmSolution)
-            } else {
-                let choices: Vec<(u8, str, str)> = [
-                    (1, "1", "Too large"), (2, "2", "Unclear"), (3, "3", "Broken"), (4, "4", "Too easy"),
-                ]
-                for item in choices {
-                    let (n, num, label_text) = item
-                    v.row_keyed("rep-$n", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
-                        v.rich(tui.TextOptions { background: th.overlay }) { mut v =>
-                            v.span(num, tui.Style { foreground: th.accent.foreground, bold: true })
-                            v.span(" $label_text", tui.Style { foreground: th.text.foreground, bold: true })
-                        }
-                    }
-                    v.on_click(.ReplaceWith(n))
-                }
-            }
-            v.spacer(.Fill, .Fixed { cells: 1 })
-            v.row_keyed("confirm-cancel", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
-                v.text("Esc Cancel", tui.TextOptions { foreground: th.quiet.foreground })
-            }
-            v.on_click(.DismissModal)
-        }
-    }
-}
-
-priv fn draw_feedback(mut g: terminal.Grid, mut w: Workspace, lang: Language, th: tui.Theme) {
-    let count = ""
-    let count_pen = th.quiet
-    if w.detail == .Checks && w.result is .Some(r) {
-        let passed: u64 = 0
-        for c in r.checks { if c.status == "passed" { passed += 1 } }
-        count = "$passed/${r.checks.len()} passed"
-        count_pen = if passed == r.checks.len() { th.ok } else { th.danger }
-    }
-    let title = match w.detail {
-        .History => "History"
-        .Reference => "Solution"
-        .Failure => "Error"
-        .Checks => if w.stale { "Previous run" }
-            else if w.session is .Some(s) && s.attempt.outcome == "passed" { "Rep complete" }
-            else { "Results" }
-    }
-    let title_pen = match w.detail {
-        .Failure => th.danger
-        .Checks => if w.stale { th.warn }
-            else if w.session is .Some(s) && s.attempt.outcome == "passed" { th.ok }
-            else if w.focus == .Results { th.title } else { th.quiet }
-        _ => if w.focus == .Results { th.title } else { th.quiet }
-    }
-    let shortcut = if w.detail == .History || w.detail == .Reference { "" } else { "Alt+4" }
-    draw_article(mut g, mut w.results, w.layout.results, lang, title, shortcut, count,
-        w.focus == .Results, w.detail == .Reference || w.detail == .Failure, th, title_pen, count_pen,
-        w.detail == .Checks, "No checks yet.")
-    let output = if w.stale { "Previous output" } else { "Output" }
-    let out_title_pen = if w.stale { th.warn } else if w.focus == .Output { th.title } else { th.quiet }
-    let key = if w.focus == .Output && w.layout.results.is_empty() { "" } else { "Alt+O" }
-    draw_article(mut g, mut w.output, w.layout.output, lang, output, key, "",
-        w.focus == .Output, false, th, out_title_pen, th.quiet, false, "No output.")
-}
-
 priv fn draw(mut g: terminal.Grid, mut w: Workspace, look: terminal.Look = default_look()) {
     let cols = g.cols
     let rows = g.rows
     let th = tui.Theme.from_ground(look.theme, look.depth, look.ground)
     terminal.hide_cursor(mut g)
-    w.layout = arrange(cols, rows, w)
     if cols < 68 || rows < 22 {
+        w.layout = Layout {}
         terminal.clear_rect(mut g, rect(0, 0, cols, rows), pen_style(th.text, th.base))
         label(mut g, 0, 0, cols, "Resize to at least 68 × 22.", pen_style(th.title, th.base, ui.tokens.ATTR_BOLD))
         if rows > 1 { label(mut g, 0, 1, cols, "Ctrl+Q Save and quit", pen_style(th.quiet, th.base)) }
         return
     }
-    // Phase 1: declare chrome and overlays with `pkg/tui`.
+    // Phase 1: declare the entire frame — cards, tabs, pills, progress bar, buttons,
+    // and dimmed-backdrop modals — with `pkg/tui`'s flex layout engine.
     let chrome = snapshot_chrome(w, cols)
     w.ui_view.reset(cols.to_u16(), rows.to_u16(), chrome.tick, tui.Id.none(), w.hovered, th)
     let find_node = tui.engine.NO_NODE
     let palette_node = tui.engine.NO_NODE
-    w.ui_view.col(tui.Box { width: .Fill, height: .Fill, background: th.base }) { mut v =>
-        build_header(mut v, chrome, th)
-        v.canvas("workspace", tui.CanvasOptions { width: .Fill, height: .Fill, background: th.base })
+    w.ui_view.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken }) { mut v =>
+        build_header(mut v, chrome, th, cols)
+        let pad_x: u8 = if cols >= 100 { 1 } else { 0 }
+        v.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken, padding: tui.Insets.x(pad_x) }) { mut v =>
+            if !chrome.has_session {
+                build_empty_workspace(mut v, chrome, th)
+            } else if cols >= 100 {
+                build_wide_workspace(mut v, chrome, th)
+            } else {
+                build_compact_workspace(mut v, chrome, th)
+            }
+        }
         build_toast_strip(mut v, chrome, th)
         find_node = build_action_bar(mut v, chrome, th, cols)
     }
     if chrome.modal == .Palette { palette_node = build_palette_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    else if chrome.modal == .History { build_history_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    else if chrome.modal == .SolutionView { build_solution_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    else if chrome.modal == .Solution { build_solution_confirm_overlay(mut w.ui_view, th, cols) }
+    else if chrome.modal == .Replace { build_replace_overlay(mut w.ui_view, th, cols) }
     else if chrome.modal == .Help { build_help_overlay(mut w.ui_view, th, cols, rows) }
-    else if chrome.modal == .Replace || chrome.modal == .Solution { build_confirm_overlay(mut w.ui_view, chrome, th, cols, rows) }
     w.ui_view.finish_build()
     tui.engine.layout(w.ui_view.decl, cols.to_u16(), rows.to_u16(), mut w.ui_laid)
+    w.layout = sync_layout(w.ui_view.decl, w.ui_laid)
 
-    // Phase 2: paint base chrome, then workspace canvases, then dimmed-backdrop overlays.
+    // Phase 2: paint base cards & chrome, then clipped workspace canvases, then modals.
     tui.engine.paint_base_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
     let l = w.launch.profile.language
     if w.session is .Some(s) {
-        let div_style = tui.to_term_style(th.border, th.base, 0)
-        if cols >= 100 {
-            terminal.vline(mut g, w.layout.brief.right(), w.layout.brief.y.to_u64(),
-                remaining(w.layout.brief.h.to_u64(), 1), .Rounded, div_style)
-            if !w.layout.results.is_empty() && !w.layout.output.is_empty() {
-                terminal.vline(mut g, w.layout.results.right(), w.layout.results.y.to_u64(),
-                    remaining(w.layout.results.h.to_u64(), 1), .Rounded, div_style)
-            }
-        }
-        let brief_pen = if w.focus == .Brief { th.title } else { th.quiet }
-        draw_article(mut g, mut w.brief, w.layout.brief, l, "Brief", "Alt+1", "", w.focus == .Brief, true, th, brief_pen, th.quiet)
+        draw_article(mut g, mut w.brief, w.layout.brief, l, w.focus == .Brief, true, th, th.base)
         let typing = !w.busy && !w.done() && w.modal == .None
-        let code_state = if s.rep.mode == .Test { "Read-only" } else { "" }
         let code_query = if w.modal == .Find && w.target == .Code { w.search.clone() } else { "" }
-        draw_editor(mut g, mut w.code, w.layout.code, "Code", "Alt+2", w.focus == .Code,
-            typing && w.focus == .Code && s.rep.mode != .Test, code_state, "", th, code_query)
-        let tests_state = if w.done() || !w.tests.doc.text().is_empty() { "" }
-            else if s.rep.mode == .Build { "Optional" } else if s.rep.mode == .Debug { "Regression test required" } else { "" }
+        draw_editor(mut g, mut w.code, w.layout.code, w.focus == .Code,
+            typing && w.focus == .Code && s.rep.mode != .Test, "", th, th.base, code_query)
         let example = if w.done() { "" } else if l == .Python { "assert solve(value) == expected" }
             else { "assert.deepEqual(solve(value), expected)" }
         let tests_query = if w.modal == .Find && w.target == .Tests { w.search.clone() } else { "" }
-        draw_editor(mut g, mut w.tests, w.layout.tests, "Tests", "Alt+3", w.focus == .Tests,
-            typing && w.focus == .Tests, tests_state, example, th, tests_query)
-        draw_feedback(mut g, mut w, l, th)
+        draw_editor(mut g, mut w.tests, w.layout.tests, w.focus == .Tests,
+            typing && w.focus == .Tests, example, th, th.base, tests_query)
+        draw_article(mut g, mut w.results, w.layout.results, l, w.focus == .Results,
+            w.detail == .Failure, th, th.base, w.detail == .Checks, "No checks yet.")
+        draw_article(mut g, mut w.output, w.layout.output, l, w.focus == .Output,
+            false, th, th.base, false, "No output.")
     } else {
-        let title = if w.detail == .History { "History" } else if w.detail == .Failure { "Could not prepare a rep" } else { "New rep" }
-        let pen = if w.detail == .Failure { th.danger } else { th.title }
-        draw_article(mut g, mut w.results, w.layout.results, l, title, "", "", false, w.detail == .Failure, th, pen, th.quiet, false,
-            "Generation uses your Codex allowance.")
+        draw_article(mut g, mut w.results, w.layout.results, l, false,
+            w.detail == .Failure, th, th.base, false, "Generation uses your Codex allowance.")
     }
     tui.engine.paint_overlays_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
+    if w.modal == .SolutionView && !w.layout.solution.is_empty() {
+        draw_article(mut g, mut w.solution_doc, w.layout.solution, l, true, true, th, th.overlay, false, "No solution available.")
+    }
 
-    // Place input cursor cleanly for Palette and Find inputs.
+    // Place hardware cursor cleanly for Palette and Find inputs.
     if w.modal == .Palette && palette_node != tui.engine.NO_NODE && palette_node.to_u64() < w.ui_laid.pos_x.len() {
         let px = w.ui_laid.pos_x[palette_node.to_u64()].to_u64()
         let py = w.ui_laid.pos_y[palette_node.to_u64()].to_u64()

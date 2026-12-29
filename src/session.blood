@@ -65,15 +65,13 @@ priv fn elapsed(seconds: u64) -> str {
     "${seconds / 60}:$pad${seconds % 60}"
 }
 
-priv fn describe_history(sessions: Vec<Session>, show_ids: bool = true) -> str {
+priv fn describe_history(sessions: Vec<Session>) -> str {
     if sessions.is_empty() { return "No practice recorded yet.\n" }
     let out = ""
     for s in sessions {
         let a = s.attempt
         let status = a.outcome.replace("-", " ")
-        out.push(s.rep.title)
-        if show_ids { out.push("   ${a.id}") }
-        out.push("\n  ${s.rep.mode.label()} · ${s.rep.skill} · $status")
+        out.push("${s.rep.title}   ${a.id}\n  ${s.rep.mode.label()} · ${s.rep.skill} · $status")
         if a.outcome == "passed" || a.hints > 0 || a.viewed_solution { out.push(" · ${a.assistance()}") }
         out.push(" · ${elapsed(a.active_seconds)}\n")
     }

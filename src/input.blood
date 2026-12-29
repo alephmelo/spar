@@ -12,7 +12,8 @@ priv fn scroll(mut a: Article, key: u32, height: u64) {
 }
 
 priv fn scroll_pane(mut w: Workspace, pane: Pane, key: u32) {
-    let height = remaining(w.layout.area(pane).h.to_u64(), 2)
+    let raw = w.layout.area(pane).h.to_u64()
+    let height = if raw == 0 { 16 } else { raw }
     match pane {
         .Brief => scroll(mut w.brief, key, height)
         .Results => scroll(mut w.results, key, height)
@@ -67,6 +68,11 @@ priv fn replace_with(mut w: Workspace, mut db: bsqlite.Database, choice: u8) nee
     w.next(mut db)?
 }
 
+priv fn history_page(w: Workspace) -> u64 {
+    let rows = if w.ui_laid.rows == 0 { 24 } else { w.ui_laid.rows.to_u64() }
+    history_view_rows(rows)
+}
+
 priv fn dispatch_click(mut w: Workspace, mut db: bsqlite.Database, click: UiClick) -> bool needs {
     std.sys.Fs, std.sys.Clock, std.sys.Random
 } fails { Error } {
@@ -78,6 +84,11 @@ priv fn dispatch_click(mut w: Workspace, mut db: bsqlite.Database, click: UiClic
             let matches = filtered_palette(w)
             if idx < matches.len() { execute_command(mut w, mut db, matches[idx].command)? }
         }
+        .SelectHistory(idx) => {
+            let page = history_page(w)
+            w.history_table.select(idx, w.history_rows.len(), page)
+        }
+        .SelectSolutionTab(tab) => w.set_solution_tab(tab)
         .ConfirmSolution => {
             w.modal = .None
             w.save(mut db, .Reveal)?
@@ -102,13 +113,27 @@ priv fn mouse(mut w: Workspace, mut db: bsqlite.Database, kind: u8, button: u8, 
         return true
     }
     let wheel = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN
-    if w.modal == .Palette && wheel {
-        let matches = filtered_palette(w)
-        if !matches.is_empty() {
-            if kind == terminal.MOUSE_SCROLL_UP { w.palette_index = remaining(w.palette_index, 1) }
-            else { w.palette_index = std.num.min(matches.len() - 1, w.palette_index + 1) }
+    if wheel {
+        let down = kind == terminal.MOUSE_SCROLL_DOWN
+        if w.modal == .Palette {
+            let matches = filtered_palette(w)
+            if !matches.is_empty() {
+                if !down { w.palette_index = remaining(w.palette_index, 1) }
+                else { w.palette_index = std.num.min(matches.len() - 1, w.palette_index + 1) }
+            }
+            return true
         }
-        return true
+        if w.modal == .History {
+            let page = history_page(w)
+            let _ = w.history_table.move_by(if down { 1 } else { -1 }, w.history_rows.len(), page)
+            return true
+        }
+        if w.modal == .SolutionView {
+            let h = std.num.max(1, w.layout.solution.h.to_u64())
+            let key = if down { terminal.KEY_DOWN } else { terminal.KEY_UP }
+            for _ in 0..3 { scroll(mut w.solution_doc, key, h) }
+            return true
+        }
     }
     if kind == terminal.MOUSE_PRESS && button == 0 {
         let click = hit_click(w.ui_view, w.ui_laid, x, y)
@@ -118,7 +143,7 @@ priv fn mouse(mut w: Workspace, mut db: bsqlite.Database, kind: u8, button: u8, 
     let .Some(pane) = w.layout.at(x, y) else { return false }
     if wheel {
         let down = kind == terminal.MOUSE_SCROLL_DOWN
-        let height = remaining(w.layout.area(pane).h.to_u64(), 2)
+        let height = std.num.max(1, w.layout.area(pane).h.to_u64())
         if pane == .Code { w.code.scroll(down, height); return true }
         if pane == .Tests { w.tests.scroll(down, height); return true }
         let key = if down { terminal.KEY_DOWN } else { terminal.KEY_UP }
@@ -129,10 +154,10 @@ priv fn mouse(mut w: Workspace, mut db: bsqlite.Database, kind: u8, button: u8, 
     if kind == terminal.MOUSE_DRAG && pane != w.focus { return false }
     w.focus_pane(pane)
     let a = w.layout.area(pane)
-    if !a.inset(1, 1).contains(x, y) { return true }
+    if !a.contains(x, y) { return true }
     let extend = kind == terminal.MOUSE_DRAG || mods & terminal.MOD_SHIFT != 0
-    let row = y - a.y.to_u64() - 1
-    let col = x - a.x.to_u64() - 1
+    let row = y - a.y.to_u64()
+    let col = x - a.x.to_u64()
     if pane == .Code {
         let target = row + w.code.top
         let cx = remaining(col, gutter(w.code))
@@ -228,6 +253,30 @@ priv fn modal_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, ctrl: bo
         }
         return
     }
+    if overlay == .History {
+        if key == terminal.KEY_F1 + 6 { w.modal = .None; return }
+        let n = w.history_rows.len()
+        let page = history_page(w)
+        let page_i = page.to_i64()
+        if key == terminal.KEY_UP || key == 'k' { let _ = w.history_table.move_by(-1, n, page) }
+        else if key == terminal.KEY_DOWN || key == 'j' { let _ = w.history_table.move_by(1, n, page) }
+        else if key == terminal.KEY_PAGE_UP { let _ = w.history_table.move_by(-page_i, n, page) }
+        else if key == terminal.KEY_PAGE_DOWN { let _ = w.history_table.move_by(page_i, n, page) }
+        else if key == terminal.KEY_HOME || key == 'g' { w.history_table.select(0, n, page) }
+        else if (key == terminal.KEY_END || key == 'G') && n > 0 { w.history_table.select(n - 1, n, page) }
+        return
+    }
+    if overlay == .SolutionView {
+        if key == terminal.KEY_F1 + 3 { w.modal = .None; return }
+        if key == '1' { w.set_solution_tab(0); return }
+        if key == '2' { w.set_solution_tab(1); return }
+        if key == '3' { w.set_solution_tab(2); return }
+        if key == terminal.KEY_TAB || key == terminal.KEY_RIGHT { w.set_solution_tab((w.solution_tab + 1) % 3); return }
+        if key == terminal.KEY_LEFT { w.set_solution_tab((w.solution_tab + 2) % 3); return }
+        let h = std.num.max(1, w.layout.solution.h.to_u64())
+        scroll(mut w.solution_doc, key, h)
+        return
+    }
     if overlay == .Find {
         if key == terminal.KEY_ENTER || (ctrl && key == 'g') { find_next(mut w) }
         else if key == terminal.KEY_BACKSPACE {
@@ -250,11 +299,15 @@ priv fn modal_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, ctrl: bo
 
 priv fn editor_key(mut e: Editor, a: ui.tokens.Area, key: u32, mods: u8, editable: bool) -> bool fails { Error } {
     if mods & terminal.MOD_CTRL != 0 && key == 'a' { e.select_all(); return false }
+    let height: u64 = if a.is_empty() { 16 } else { std.num.max(1, a.h.to_u64()) }
     if !a.is_empty() {
-        let width = remaining(a.w.to_u64(), gutter(e) + 3)
+        let pad: u64 = if a.w.to_u64() > gutter(e) + 3 { 2 } else { 1 }
+        let width = std.num.max(1, remaining(a.w.to_u64(), gutter(e) + pad))
         e.layout(width)
+    } else if e.rows.is_empty() {
+        e.layout(60)
     }
-    if e.navigate(key, mods, remaining(a.h.to_u64(), 2)) { return false }
+    if e.navigate(key, mods, height) { return false }
     if !editable { return false }
     e.type_key(key, mods)?
 }
@@ -281,12 +334,17 @@ priv fn workspace_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, mods
     if !w.busy { w.clear_status() }
     if key == terminal.KEY_ESCAPE {
         if w.busy { execute_command(mut w, mut db, .CancelJob)?; return }
-        if w.detail != .Checks || w.focus == .Results || w.focus == .Output {
+        if w.focus == .Results || w.focus == .Output {
             if w.detail != .Checks { w.checks() }
-            if w.session.is_some() && (w.focus == .Results || w.focus == .Output) { w.focus = w.return_focus }
-        } else {
+            if w.session.is_some() { w.focus = w.return_focus }
+        } else if w.detail != .Checks {
+            w.checks()
+            w.results_open = false
+        } else if !w.code.selection.is_empty() || !w.tests.selection.is_empty() {
             w.code.selection.anchor = w.code.selection.caret
             w.tests.selection.anchor = w.tests.selection.caret
+        } else if w.results_open {
+            execute_command(mut w, mut db, .CloseResults)?
         }
         w.save(mut db, .Draft)?
     } else if key == f + 9 {
@@ -296,6 +354,10 @@ priv fn workspace_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, mods
     } else if w.session.is_none() {
         if !w.busy && (key == f + 5 || key == f + 8) { w.next(mut db)? }
         else { scroll_pane(mut w, .Results, key) }
+    } else if ctrl && key == 'b' {
+        execute_command(mut w, mut db, .ToggleBrief)?
+    } else if alt && key == 's' {
+        execute_command(mut w, mut db, .ToggleSplit)?
     } else if key == f {
         execute_command(mut w, mut db, .BriefTop)?
     } else if (alt && key == 'o') || (ctrl && key == 'o') {
@@ -306,7 +368,7 @@ priv fn workspace_key(mut w: Workspace, mut db: bsqlite.Database, key: u32, mods
     } else if alt && (key == terminal.KEY_UP || key == terminal.KEY_DOWN || key == terminal.KEY_PAGE_UP || key == terminal.KEY_PAGE_DOWN) {
         scroll_pane(mut w, .Brief, key)
     } else if key == terminal.KEY_TAB && shift {
-        let pane = w.focus.next()
+        let pane = w.next_pane()
         w.focus_pane(pane)
     } else if !w.busy && ctrl && key == 'r' {
         execute_command(mut w, mut db, .RunChecks)?

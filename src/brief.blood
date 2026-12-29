@@ -1,22 +1,23 @@
 namespace spar
 
 priv const HELP: str = r#"Practice
-F5 / Ctrl+R   Run checks            Ctrl+K/P  Command palette
-F2            Hint (top of Brief)   F6        Next rep / retry
-F4            Solution              F7/Alt+5  History
-F8            Replace rep           F9        Queue rep (Codex)
+F5 / Ctrl+R  Run checks          Ctrl+K/P  Command palette
+F2           Hint (top of Brief) F6        Next rep / retry
+F4           Solution modal      F7/Alt+5  History table
+F8           Replace rep         F9        Queue rep (Codex)
 
-Navigation
-Alt+1…4       Brief, Code, Tests, Results
-Alt+O/Ctrl+O  Output / Results      F1        Brief start
-Alt+↑/↓/PgUp  Scroll brief          Shift+Tab Next pane
-Click / wheel Focus, buttons, drag  Esc       Back / cancel
+Layout & Navigation
+Alt+1…4      Brief, Code, Tests, Results
+Ctrl+B       Zen (hide Brief)    Alt+S     Split / Tabs
+Alt+O/Ctrl+O Output / Results    F1        Brief start
+Alt+↑/↓/PgUp Scroll brief        Shift+Tab Next pane
+Click/wheel  Tabs, buttons, drag Esc       Back / close
 
 Editing
-Ctrl+F / G    Find / next match     F3        External editor
-Ctrl+Z / Y    Undo / redo           Ctrl+S    Save draft
-Ctrl+C/X/V    Copy / cut / paste    Ctrl+A    Select all
-Tab / Enter   Indent / newline      Ctrl+Q    Save and quit"#
+Ctrl+F / G   Find / next match   F3        External editor
+Ctrl+Z / Y   Undo / redo         Ctrl+S    Save draft
+Ctrl+C/X/V   Copy / cut / paste  Ctrl+A    Select all
+Tab / Enter  Indent / newline    Ctrl+Q    Save and quit"#
 
 priv fn brief(s: Session) -> str {
     let r = s.rep
@@ -37,11 +38,6 @@ priv fn brief(s: Session) -> str {
     }
     for i in 0..remaining(hints, 1) { out.push("\n\nHint ${i + 1}\n${r.hints[i]}") }
     out
-}
-
-priv fn solution(s: Session) -> str {
-    let r = s.rep
-    "```\n${r.reference.trim_end()}\n```\n\nReference tests\n```\n${r.reference_tests.trim_end()}\n```\n\n${r.explanation}"
 }
 
 priv fn feedback(s: Session, result: Evaluation) -> (str, str) {

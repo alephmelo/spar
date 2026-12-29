@@ -18,7 +18,13 @@ priv fn fixture(mode: Mode) -> Workspace {
     w
 }
 
-test "all practice panes remain usable at the compact boundary and wide sizes" {
+priv fn assert_frame_clean(w: Workspace, g: terminal.Grid) {
+    assert terminal.verify_invariants(g)
+    assert tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert tui.audit_frame(w.ui_view.decl, w.ui_laid, g).is_empty()
+}
+
+test "compact tabbed card, wide cards, Zen mode, Split view, and modals pass full tui frame audit" {
     let w = fixture(.Debug)
     let sizes: Vec<(u64, u64)> = [(68, 22), (80, 24), (100, 30), (120, 36)]
     let panes: Vec<Pane> = [.Brief, .Code, .Tests, .Results, .Output]
@@ -26,36 +32,125 @@ test "all practice panes remain usable at the compact boundary and wide sizes" {
         let (cols, rows) = size
         let g = terminal.new_grid(cols, rows)
         for focus in panes {
-            w.focus = focus
+            w.results_open = focus == .Results || focus == .Output
+            w.focus_pane(focus)
             draw(mut g, mut w)
-            assert terminal.verify_invariants(g)
-            assert tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+            assert_frame_clean(w, g)
             let screen = screen_text(g)
-            for item in ["The cache that never forgets", "Brief", "Code", "Tests", "Fix solve(value)",
-                "export function solve", "assert.deepEqual", "F5 Run", "Ctrl+Q Quit"] {
-                assert screen.contains(item)
-            }
-            assert screen.contains("Results  Alt+4") == (focus == .Results)
-            assert screen.contains("› Output") == (focus == .Output)
+            assert screen.contains("The cache that never forgets")
+            assert screen.contains("Brief") && screen.contains("Code") && screen.contains("Tests")
+            assert screen.contains("F5 Run") && screen.contains("Ctrl+Q Quit")
             assert !screen.contains("Reference tests") && !screen.contains("Hint 1")
             assert g.cursor_visible == (focus == .Code || focus == .Tests)
+            if cols < 100 {
+                // Compact single-card layout gives the active tab >= 15 full rows even at 68x22.
+                if focus == .Brief {
+                    assert w.layout.brief.h.to_u64() >= 15 && screen.contains("Fix solve(value)")
+                } else if focus == .Code {
+                    assert w.layout.code.h.to_u64() >= 15 && screen.contains("export function solve")
+                } else if focus == .Tests {
+                    assert w.layout.tests.h.to_u64() >= 15 && screen.contains("assert.deepEqual")
+                }
+            } else {
+                // Wide layout always shows Brief alongside the active editor card.
+                assert screen.contains("Fix solve(value)")
+                if focus == .Code { assert screen.contains("export function solve") }
+                if focus == .Tests { assert screen.contains("assert.deepEqual") }
+            }
         }
     }
+
+    // Wide Zen mode (Ctrl+B) hides Brief and expands editor to full width with clickable + Brief restore.
+    let wide = terminal.new_grid(110, 30)
+    w.results_open = false
+    w.brief_hidden = true
+    w.focus_pane(.Code)
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+    assert w.layout.brief.is_empty() && w.layout.code.w.to_u64() > 95
+    assert screen_text(wide).contains("+ Brief")
+
+    // Wide Split view (Alt+S) shows both Code and Tests canvases simultaneously.
+    w.brief_hidden = false
+    w.split_editors = true
+    w.focus_pane(.Code)
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+    assert !w.layout.code.is_empty() && !w.layout.tests.is_empty()
+    let split_screen = screen_text(wide)
+    assert split_screen.contains("export function solve") && split_screen.contains("assert.deepEqual") && split_screen.contains("Tabs")
+
+    // Results drawer shows pass-rate progress bar, passed count badge, and Output tab.
+    w.split_editors = false
+    w.result = .Some(Evaluation { checks: [
+        CheckResult { name: "R1 · live keys", status: "passed" },
+        CheckResult { name: "R2 · expiry", status: "failed", detail: "Expected 1, got 2" },
+    ] })
+    w.results_open = true
+    w.results_tab = .Results
+    w.checks()
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+    let res_screen = screen_text(wide)
+    assert res_screen.contains("1/2 passed") && res_screen.contains("R2 · expiry") && res_screen.contains("Output")
+
+    // Viewport below minimum warns cleanly.
     let small = terminal.new_grid(40, 10)
     draw(mut small, mut w)
     assert screen_text(small).contains("68 × 22")
+
+    // All dimmed-backdrop modals audit cleanly at both 68x22 and 110x30.
     let compact = terminal.new_grid(68, 22)
     w.modal = .Replace
     draw(mut compact, mut w)
-    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert_frame_clean(w, compact)
     let replace_screen = screen_text(compact)
-    assert replace_screen.contains("1 Too large") && replace_screen.contains("4 Too easy") && replace_screen.contains("Esc Cancel")
+    assert replace_screen.contains("Replace this rep?") && replace_screen.contains("Too large") && replace_screen.contains("Too easy") && replace_screen.contains("Esc Cancel")
+
     w.modal = .Help
     draw(mut compact, mut w)
-    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert_frame_clean(w, compact)
+    let help_screen = screen_text(compact)
+    assert help_screen.contains("Shortcuts") && help_screen.contains("Ctrl+B") && help_screen.contains("Alt+S") && help_screen.contains("Tab / Enter")
+
     w.modal = .Solution
     draw(mut compact, mut w)
-    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert_frame_clean(w, compact)
+    let confirm_screen = screen_text(compact)
+    assert confirm_screen.contains("Reveal solution?") && confirm_screen.contains("Enter Reveal") && confirm_screen.contains("Esc Cancel")
+
+    // Tabbed Solution modal renders Reference, Reference tests, and Explanation.
+    w.set_solution_tab(0)
+    w.modal = .SolutionView
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+    assert !w.layout.solution.is_empty()
+    let sol0 = screen_text(wide)
+    assert sol0.contains("1 Reference") && sol0.contains("2 Reference tests") && sol0.contains("3 Explanation") && sol0.contains("export function solve")
+    w.set_solution_tab(1)
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+    assert screen_text(wide).contains("assert")
+    w.set_solution_tab(2)
+    draw(mut wide, mut w)
+    assert_frame_clean(w, wide)
+
+    // History table modal renders cleanly when empty and when populated.
+    w.history_rows = []
+    w.history_table = tui.kit.TableState.new()
+    w.modal = .History
+    draw(mut compact, mut w)
+    assert_frame_clean(w, compact)
+    assert screen_text(compact).contains("No practice recorded yet.")
+    if w.session is .Some(s) {
+        w.history_rows = [s.clone()]
+        draw(mut wide, mut w)
+        assert_frame_clean(w, wide)
+        let hist_wide = screen_text(wide)
+        assert hist_wide.contains("Exercise") && hist_wide.contains("Outcome") && hist_wide.contains("The cache that never forgets")
+        draw(mut compact, mut w)
+        assert_frame_clean(w, compact)
+    }
 }
 
 test "command palette fuzzy-filters commands, renders cleanly, and routes clicks" {
@@ -64,24 +159,41 @@ test "command palette fuzzy-filters commands, renders cleanly, and routes clicks
     w.queued = 2
     let wide = terminal.new_grid(100, 28)
     draw(mut wide, mut w)
-    assert terminal.verify_invariants(wide)
+    assert_frame_clean(w, wide)
     let base_text = screen_text(wide)
     assert base_text.contains("2 queued") && base_text.contains("Ctrl+K Commands") && base_text.contains("Editing Code")
-    // Clicking the Ctrl+K Commands chip in the footer dispatches OpenPalette.
+
+    // Clicking the primary F5 Run button and Ctrl+K chip in the footer route cleanly.
     let footer_row = wide.rows - 1
     let footer_line = ""
     for x in 0..wide.cols { footer_line.push(terminal.cell_text(wide, x, footer_row)) }
-    let cmd_col = footer_line.find("Ctrl+K")?
+    let run_col = std.text.str_width(footer_line[0..footer_line.find("F5 Run")?])
+    assert hit_click(w.ui_view, w.ui_laid, run_col, footer_row) == .RunCommand(.RunChecks)
+    let cmd_col = std.text.str_width(footer_line[0..footer_line.find("Ctrl+K")?])
     assert hit_click(w.ui_view, w.ui_laid, cmd_col, footer_row) == .RunCommand(.OpenPalette)
+
+    // Clicking the Tests tab in the editor card header switches focus to Tests.
+    let found_tab = false
+    for row in 0..6 {
+        let line = ""
+        for x in 0..wide.cols { line.push(terminal.cell_text(wide, x, row)) }
+        if (try line.find("Tests")) is .Ok(off) {
+            let col = std.text.str_width(line[0..off])
+            assert hit_click(w.ui_view, w.ui_laid, col, row) == .FocusPane(.Tests)
+            found_tab = true
+            break
+        }
+    }
+    assert found_tab
 
     // Open Command Palette and fuzzy-filter.
     w.modal = .Palette
     w.palette_query = ""
     draw(mut wide, mut w)
-    assert terminal.verify_invariants(wide) && wide.cursor_visible && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert_frame_clean(w, wide)
+    assert wide.cursor_visible
     let pal = screen_text(wide)
     assert pal.contains("Commands") && pal.contains("Run checks") && pal.contains("Reveal next hint")
-    // Clicking outside the centered overlay dispatches DismissModal via backdrop.
     assert hit_click(w.ui_view, w.ui_laid, 0, 0) == .DismissModal
 
     w.palette_query = "out"
@@ -93,7 +205,8 @@ test "command palette fuzzy-filters commands, renders cleanly, and routes clicks
     w.palette_query = "zzz-none"
     let compact = terminal.new_grid(68, 22)
     draw(mut compact, mut w)
-    assert terminal.verify_invariants(compact) && screen_text(compact).contains("No matching commands.")
+    assert_frame_clean(w, compact)
+    assert screen_text(compact).contains("No matching commands.")
 
     // Find bar names the target editor and renders cleanly at 68x22.
     w.modal = .Find
@@ -102,17 +215,19 @@ test "command palette fuzzy-filters commands, renders cleanly, and routes clicks
     live_find_status(mut w)
     draw(mut compact, mut w)
     let find_text = screen_text(compact)
-    assert terminal.verify_invariants(compact) && compact.cursor_visible && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert_frame_clean(w, compact)
+    assert compact.cursor_visible
     assert find_text.contains("Find in Code") && find_text.contains("1 match")
 }
 
 test "test writing starts in Tests with a read-only implementation" {
     let w = fixture(.Test)
     let g = terminal.new_grid(120, 36)
-    assert w.focus == .Tests && !w.editable(.Code) && w.editable(.Tests)
+    assert w.focus == .Tests && w.editor_tab == .Tests && !w.editable(.Code) && w.editable(.Tests)
     draw(mut g, mut w)
+    assert_frame_clean(w, g)
     let text = screen_text(g)
-    assert text.contains("Read-only") && text.contains("assert.deepEqual")
+    assert text.contains("Read-only") && text.contains("Code (RO)") && text.contains("assert.deepEqual")
 }
 
 test "active time excludes background work and pauses after a minute of inactivity" {

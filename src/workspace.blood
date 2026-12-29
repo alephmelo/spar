@@ -3,18 +3,14 @@ namespace spar
 @derive(Copy, std.Eq)
 pub enum Pane { Brief, Code, Tests, Results, Output }
 
-pub fn Pane.next(p: Pane) -> Pane {
-    match p { .Brief => .Code, .Code => .Tests, .Tests => .Results, .Results => .Output, .Output => .Brief }
-}
-
 @derive(Copy, std.Eq)
-pub enum Modal { None, Help, Find, Solution, Replace, Palette }
+pub enum Modal { None, Help, Find, Solution, SolutionView, History, Replace, Palette }
 
 @derive(Copy, std.Eq)
 pub enum UiAction { None, Prepare, Assess, External, Cancel, Quit }
 
 @derive(Copy, std.Eq)
-pub enum Detail { Checks, Reference, History, Failure }
+pub enum Detail { Checks, Failure }
 
 pub enum Save { Draft, Hint, Reveal, Passed, Reject(str) }
 
@@ -26,9 +22,18 @@ pub struct Workspace {
     pub brief: Article = Article {}
     pub results: Article = Article {}
     pub output: Article = Article {}
+    pub solution_doc: Article = Article {}
+    pub solution_tab: u64 = 0
+    pub history_rows: Vec<Session> = []
+    pub history_table: tui.kit.TableState = tui.kit.TableState.new()
     pub layout: Layout = Layout {}
     pub focus: Pane = .Code
+    pub editor_tab: Pane = .Code
+    pub results_tab: Pane = .Results
     pub return_focus: Pane = .Code
+    pub split_editors: bool = false
+    pub brief_hidden: bool = false
+    pub results_open: bool = false
     pub modal: Modal = .None
     pub detail: Detail = .Checks
     pub search: str = ""
@@ -62,8 +67,8 @@ pub fn Workspace.new(launch: Launch) -> Workspace {
         launch: launch.clone(),
         code: Editor.new("", l),
         tests: Editor.new("", l),
-        ui_view: tui.View.new<UiClick>(128, 80, 24, theme),
-        ui_laid: tui.engine.Laid.new(128),
+        ui_view: tui.View.new<UiClick>(256, 80, 24, theme),
+        ui_laid: tui.engine.Laid.new(256),
         ui_scratch: tui.engine.PaintScratch.new(),
     }
     w.focus = .Results
@@ -99,12 +104,32 @@ pub fn Workspace.editable(w: Workspace, pane: Pane) -> bool {
     !w.busy && !w.done() && w.session.is_some() && (pane == .Tests || (pane == .Code && w.default_pane() == .Code))
 }
 
-// Changing between results and output should keep the original pane as
-// the return destination, including when a mouse click changed the focus.
+pub fn Workspace.next_pane(w: Workspace) -> Pane {
+    match w.focus {
+        .Brief => .Code
+        .Code => .Tests
+        .Tests => if w.results_open { w.results_tab } else { .Brief }
+        .Results => if !w.output.source.is_empty() { .Output } else { .Brief }
+        .Output => .Brief
+    }
+}
+
+// Keep the active editor tab, Brief visibility, and Results drawer synced with
+// focus so every jump shortcut lands on a visible, clearly framed pane.
 pub fn Workspace.focus_pane(mut w: Workspace, pane: Pane) {
-    if pane == .Brief || pane == .Code || pane == .Tests { w.return_focus = pane }
-    if pane == .Output && w.detail != .Checks { w.checks() }
+    if pane == .Brief {
+        w.brief_hidden = false
+        w.return_focus = .Brief
+    } else if pane == .Code || pane == .Tests {
+        w.editor_tab = pane
+        w.return_focus = pane
+    } else if pane == .Results || pane == .Output {
+        w.results_open = true
+        w.results_tab = pane
+        if pane == .Output && w.detail != .Checks { w.checks() }
+    }
     w.focus = pane
+    if !w.busy { w.clear_status() }
 }
 
 pub fn Workspace.time(mut w: Workspace, now: u64) {
@@ -115,8 +140,23 @@ pub fn Workspace.time(mut w: Workspace, now: u64) {
     w.tick = now
 }
 
+pub fn Workspace.set_solution_tab(mut w: Workspace, tab: u64) {
+    let clamped = if tab > 2 { 2 } else { tab }
+    w.solution_tab = clamped
+    if w.session is .Some(s) {
+        let r = s.rep
+        let text = if clamped == 0 {
+            "```\n${r.reference.trim_end()}\n```"
+        } else if clamped == 1 {
+            "```\n${r.reference_tests.trim_end()}\n```"
+        } else {
+            r.explanation.trim().clone()
+        }
+        w.solution_doc.set(text)
+    }
+}
+
 pub fn Workspace.checks(mut w: Workspace) {
-    // History temporarily occupies the only pane when preparation failed.
     if w.session.is_none() && !w.preparation_error.is_empty() {
         w.detail = .Failure
         w.results.set(w.preparation_error)
@@ -130,6 +170,7 @@ pub fn Workspace.checks(mut w: Workspace) {
     } else {
         w.results.set("")
         w.output.set("")
+        w.results_open = false
     }
 }
 
@@ -143,7 +184,9 @@ pub fn Workspace.show_error(mut w: Workspace, e: Error) {
         w.preparation_error = e.message.clone()
         w.clear_status()
     } else {
-        w.notify(.Danger, "Action failed — see Error pane above (Esc to clear).")
+        w.results_open = true
+        w.results_tab = .Results
+        w.notify(.Danger, "Action failed — see Error drawer below (Esc to close).")
     }
     w.detail = .Failure
     if w.focus == .Output { w.focus = .Results }
@@ -153,8 +196,10 @@ pub fn Workspace.show_error(mut w: Workspace, e: Error) {
 pub fn Workspace.load(mut w: Workspace, s: Session) {
     let launch = w.launch.clone()
     let queued = w.queued
+    let split = w.split_editors
     w = Workspace.new(launch)
     w.queued = queued
+    w.split_editors = split
     w.code = Editor.new(s.attempt.code, s.rep.language)
     w.tests = Editor.new(s.attempt.tests, s.rep.language)
     w.active = s.attempt.active_seconds * SECOND
@@ -214,8 +259,10 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
     let total_hints = s.rep.hints.len()
     let shown_hints = a.hints
     let current = Session { rep: s.rep.clone(), attempt: move a }
+    w.session = .Some(move current)
     if action is .Hint {
-        w.brief.set(brief(current))
+        if w.session is .Some(updated) { w.brief.set(brief(updated)) }
+        w.brief_hidden = false
         if shown_hints > prev_hints {
             w.notify(.Warn, "Hint $shown_hints of $total_hints revealed at top of Brief (Alt+1 to read).")
         } else {
@@ -223,12 +270,10 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
         }
     }
     if action is .Reveal {
-        w.results.set(solution(current))
-        w.detail = .Reference
-        w.focus = .Results
-        w.notify(.Warn, "Showing Solution in bottom pane — Esc to return.")
+        w.set_solution_tab(0)
+        w.modal = .SolutionView
+        w.clear_status()
     }
-    w.session = .Some(move current)
 }
 
 pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outcome: Outcome) needs {
@@ -248,6 +293,8 @@ pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outco
             if passed { w.save(mut db, .Passed)? }
             w.result = .Some(move evaluation)
             w.stale = false
+            w.results_open = true
+            w.results_tab = .Results
             w.checks()
             if w.focus == .Output && w.output.source.is_empty() { w.focus = .Results }
             if passed {

@@ -53,10 +53,11 @@ to new exercises. Run `./spar topics` to list topics and minimum durations.
 
 ## Editor
 
-The `›` marker and accent left rail indicate the focused pane. At 100 columns
-or wider, **Brief** appears beside the editors. On narrower terminals, it
-appears above them. Press `Control+K` (or click footer actions) to search and
-run commands without memorizing function keys.
+At 100 columns or wider, **Brief** appears beside a tabbed **Code** / **Tests**
+editor card. Press `Control+B` to hide **Brief** (Zen mode) or `Alt+S` to split
+**Code** and **Tests**. On narrower terminals, panes appear as tabs in one card.
+Press `Control+K` (or click tabs and footer actions) to run commands without
+memorizing function keys.
 
 Implement `solve(value)` as a synchronous function with JSON-compatible input
 and output. In **Tests**, Python provides `solve`. TypeScript provides `solve`
@@ -77,12 +78,12 @@ last version you checked.
 | `F6` | Start the next exercise after a pass or retry preparation. |
 | `F2` | Reveal the next hint at the top of **Brief**. |
 | `F3` | Open the file in `$VISUAL`, `$EDITOR`, or `vi`, in that order. |
-| `F4` | Show the solution and reference tests. Confirm the first reveal during an attempt. |
-| `F7` or `Alt+5` | Show practice history. |
+| `F4` | Open the tabbed **Solution** modal (reference code, reference tests, explanation). Confirm the first reveal during an attempt. |
+| `F7` or `Alt+5` | Open the **History** table modal. |
 | `F8` | Replace the exercise and record why (`too large`, `unclear`, `broken`, or `too easy`). |
 | `F9` | Generate and queue one exercise with Codex. |
 | `F10` | Show or hide shortcuts. |
-| `Esc` | Close a prompt, return to the previous pane, or cancel a running job. |
+| `Esc` | Close a modal or drawer, return to the previous pane, or cancel a running job. |
 | `Control+S` | Save the draft. |
 | `Control+Q` | Save and quit. |
 
@@ -91,6 +92,8 @@ last version you checked.
 | Key | Action |
 | --- | --- |
 | `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4` | Focus **Brief**, **Code**, **Tests**, or **Results**, respectively. |
+| `Control+B` | Show or hide **Brief** (Zen mode). |
+| `Alt+S` | Toggle between tabbed and split **Code** / **Tests** editors. |
 | `Alt+O` or `Control+O` | Switch between **Output** and **Results**. |
 | `Shift+Tab` | Focus the next pane. |
 | `F1` | Go to the start of **Brief**. |

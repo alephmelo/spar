@@ -1,4 +1,13 @@
+/// Holds the placed inner canvas rectangles resolved each frame by `pkg/tui`'s
+/// flex layout engine (`tui.canvas_area_by_tag`).
 namespace spar
+
+priv const CANVAS_BRIEF: u32 = 1
+priv const CANVAS_CODE: u32 = 2
+priv const CANVAS_TESTS: u32 = 3
+priv const CANVAS_RESULTS: u32 = 4
+priv const CANVAS_OUTPUT: u32 = 5
+priv const CANVAS_SOLUTION: u32 = 6
 
 @derive(Copy)
 pub struct Layout {
@@ -7,6 +16,7 @@ pub struct Layout {
     pub tests: ui.tokens.Area = ui.tokens.Area.zero()
     pub results: ui.tokens.Area = ui.tokens.Area.zero()
     pub output: ui.tokens.Area = ui.tokens.Area.zero()
+    pub solution: ui.tokens.Area = ui.tokens.Area.zero()
 }
 
 priv fn rect(x: u64, y: u64, width: u64, height: u64) -> ui.tokens.Area {
@@ -23,44 +33,15 @@ pub fn Layout.at(l: Layout, x: u64, y: u64) -> Option<Pane> {
     .None
 }
 
-priv fn arrange(cols: u64, rows: u64, w: Workspace) -> Layout {
-    let l = Layout {}
-    if cols < 68 || rows < 22 { return move l }
-    let focus = w.focus
-    let wide = cols >= 100
-    let width = cols - 2
-    // Reserve rows 0..2 for the raised header and the bottom two rows for the
-    // toast strip and clickable action bar.
-    if w.session.is_none() {
-        l.results = rect(1, 2, width, rows - 4)
-        return move l
+priv fn sync_layout(d: tui.engine.Decl, l: tui.engine.Laid) -> Layout {
+    Layout {
+        brief: tui.canvas_area_by_tag(d, l, CANVAS_BRIEF) ?? ui.tokens.Area.zero(),
+        code: tui.canvas_area_by_tag(d, l, CANVAS_CODE) ?? ui.tokens.Area.zero(),
+        tests: tui.canvas_area_by_tag(d, l, CANVAS_TESTS) ?? ui.tokens.Area.zero(),
+        results: tui.canvas_area_by_tag(d, l, CANVAS_RESULTS) ?? ui.tokens.Area.zero(),
+        output: tui.canvas_area_by_tag(d, l, CANVAS_OUTPUT) ?? ui.tokens.Area.zero(),
+        solution: tui.canvas_area_by_tag(d, l, CANVAS_SOLUTION) ?? ui.tokens.Area.zero(),
     }
-    let feedback = if focus == .Output || focus == .Results {
-        std.num.min(rows - 14, std.num.min(rows / 3, 16))
-    } else if w.detail == .Checks && w.result.is_none() { 0 }
-    else if rows >= 30 { 6 } else if w.detail == .Failure { 5 } else { 4 }
-    let field = rows - 4 - feedback
-    let bw = if wide { width * 36 / 100 } else { width }
-    let bh = if wide { field } else { std.num.min(10, std.num.max(4, field * 2 / 5)) }
-    l.brief = rect(1, 2, bw, bh)
-    let x = if wide { bw + 4 } else { 1 }
-    let y = if wide { 2 } else { 2 + bh }
-    let height = if wide { field } else { field - bh }
-    let code = std.num.max(3, std.num.min(height - 3, height * (if focus == .Tests { 40 } else { 62 }) / 100))
-    l.code = rect(x, y, cols - 1 - x, code)
-    l.tests = rect(x, y + code, cols - 1 - x, height - code)
-    if feedback == 0 { return move l }
-    let bottom = 2 + field
-    if wide && w.detail == .Checks && w.result.is_some() && (!w.output.source.is_empty() || focus == .Output) {
-        let rw = width * (if focus == .Output { 38 } else if focus == .Results { 62 } else { 50 }) / 100
-        l.results = rect(1, bottom, rw, feedback)
-        l.output = rect(4 + rw, bottom, width - rw - 3, feedback)
-    } else if focus == .Output {
-        l.output = rect(1, bottom, width, feedback)
-    } else {
-        l.results = rect(1, bottom, width, feedback)
-    }
-    l
 }
 
 priv fn gutter(e: Editor) -> u64 {
