@@ -33,12 +33,17 @@ priv struct TestTerminal {
     screen: vt.Terminal
 }
 
-priv fn open_tui(root: str, args: [str], editor: str = "vi") -> TestTerminal needs {
+priv fn open_tui(root: str, args: [str], editor: str = "vi", missing_runner: bool = false) -> TestTerminal needs {
     pty.PtySys, std.sys.Env
 } fails { std.sys.IoError } {
+    let env: Vec<(str, str)> = [("TERM", "xterm-256color"), ("SPAR_HOME", root.clone()), ("VISUAL", editor.clone())]
+    if missing_runner {
+        env.push(("PATH", root.clone()))
+        env.push(("SPAR_RUNNER", "docker"))
+    }
     let options = pty.SpawnOptions {
         size: pty.WinSize.new(32, 110),
-        env: .Overlay { set: [("TERM", "xterm-256color"), ("SPAR_HOME", root.clone()), ("VISUAL", editor.clone())] },
+        env: .Overlay { set: move env },
     }
     TestTerminal { child: pty.Pty.spawn(test_binary(), args, options)?, screen: vt.Terminal.new(32, 110) }
 }
@@ -111,10 +116,12 @@ test "profiles, shared settings, queue and editor drafts survive real process re
         assert history(mut db, profile.name)?.is_empty() && queue(mut db, profile.name)?.len() == 1
         let child = open_tui(root, [])?
         defer close_tui(move child)
-        let first = see(mut child, "F5 run")?
-        assert first.contains("THE CACHE THAT NEVER FORGETS") && !first.contains("REFERENCE IMPLEMENTATION")
+        let first = see(mut child, "F5 Run")?
+        assert first.contains("The cache that never forgets") && !first.contains("› Solution")
+        assert !first.contains("Results  Alt+4") && !first.contains("Output  Alt+O")
+        assert !first.contains("Unsaved") && !first.contains("Saved locally")
         child.child.write_all(b"\x1bOQ")?
-        let _ = see(mut child, "HINT 1")?
+        let _ = see(mut child, "Hint 1")?
         child.child.write_all(b"\x1b3\x1b[200~# draft\r\nassert solve({})\x1b[201~")?
         let _ = see(mut child, "Unsaved")?
         child.child.write_all(b"\x13")?
@@ -124,25 +131,79 @@ test "profiles, shared settings, queue and editor drafts survive real process re
         assert saved.len() == 1 && saved[0].attempt.hints == 1
         assert saved[0].attempt.tests == "# draft\nassert solve({})"
         assert saved[0].attempt.code == saved[0].rep.starter
-        assert cli_ok(root, ["history"])?.contains("Used hints")
+        let recorded = cli_ok(root, ["history"])?
+        assert recorded.contains("Used hints") && recorded.contains(saved[0].attempt.id)
         let resumed = open_tui(root, [])?
         defer close_tui(move resumed)
-        let next = see(mut resumed, "F5 run")?
-        assert next.contains("draft") && next.contains("HINT 1")
+        let next = see(mut resumed, "F5 Run")?
+        assert next.contains("draft") && next.contains("Hint 1")
         resize_tui(mut resumed, 10, 40)?
-        let _ = see(mut resumed, "Spar needs a little more room")?
+        let _ = see(mut resumed, "Resize to at least 68 × 22")?
         resize_tui(mut resumed, 22, 68)?
-        let _ = see(mut resumed, "THE CACHE THAT NEVER FORGETS")?
+        let _ = see(mut resumed, "The cache that never forgets")?
+        resumed.child.write_all(b"\x1b3")?
+        let _ = see(mut resumed, "› Tests")?
+        resumed.child.write_all(b"\x1b[21~")?
+        let guide = see(mut resumed, "Tab / Enter")?
+        assert guide.contains("Shortcuts") && guide.contains("Esc Close") && !guide.contains("Debug · Python")
+        resumed.child.write_all(b"\x1b")?
+        let _ = see(mut resumed, "› Tests")?
         resumed.child.write_all(b"\x1bOS")?
         let _ = see(mut resumed, "Reveal solution?")?
         resumed.child.write_all(b"\r")?
-        let _ = see(mut resumed, "REFERENCE IMPLEMENTATION")?
+        let answer = see(mut resumed, "Esc Back")?
+        assert answer.contains("› Solution") && answer.contains("def solve")
+        resumed.child.write_all(b"\x1b")?
+        let _ = see(mut resumed, "› Tests")?
+        resumed.child.write_all(b"\x1b[18~")?
+        let recent = see(mut resumed, "› History")?
+        assert recent.contains("Debug · boundaries · in progress") && !recent.contains(saved[0].attempt.id)
+        resumed.child.write_all(b"\x1b")?
+        let _ = see(mut resumed, "› Tests")?
+        resumed.child.write_all(b"\x1bOS")?
+        let _ = see(mut resumed, "› Solution")?
+        resumed.child.write_all(b"\x1b")?
+        let _ = see(mut resumed, "› Tests")?
+        resumed.child.write_all(b"\x1b[200~# back\n\x1b[201~")?
+        let _ = see(mut resumed, "Unsaved")?
         quit_tui(mut resumed)?
         let attempts = history(mut db, profile.name)?
         assert attempts.len() == 1 && attempts[0].attempt.viewed_solution
         assert attempts[0].attempt.code == attempts[0].rep.starter
+        assert attempts[0].attempt.tests.starts_with("# back\n# draft")
         let _ = cli_ok(root, ["profiles", "Other"])?
         assert cli_ok(root, ["history"])?.contains("No practice")
+    }
+}
+
+@tag("cli")
+@timeout(ms: 60000)
+test "a missing runner keeps setup and retry visible after browsing history" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-recovery")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        let t = open_tui(root, [], "vi", true)?
+        defer close_tui(move t)
+        let error = see(mut t, "spar setup")?
+        assert error.contains("F6 Retry") && !error.contains("F5 Run") && !error.contains("Alt+2")
+        t.child.write_all(b"\x1b[18~")?
+        let _ = see(mut t, "No practice recorded")?
+        t.child.write_all(b"\x1b")?
+        let restored = see(mut t, "spar setup")?
+        assert restored.contains("F6 Retry")
+        quit_tui(mut t)?
+
+        let demo = open_tui(root, ["demo"], "vi", true)?
+        defer close_tui(move demo)
+        let _ = see(mut demo, "F5 Run")?
+        resize_tui(mut demo, 22, 68)?
+        let _ = see(mut demo, "The cache that never forgets")?
+        demo.child.write_all(b"\x1b[15~")?
+        let feedback = see(mut demo, "Install and start Docker, then run spar setup.")?
+        assert feedback.contains("› Code") && feedback.contains("F5 Run")
+        quit_tui(mut demo)?
     }
 }
 
@@ -157,16 +218,30 @@ test "offline CLI to real failed and passing checks, history and fresh revisit" 
         assert cli_ok(root, ["prepare", "--offline"])?.contains("1 validated")
         let child = open_tui(root, [])?
         defer close_tui(move child)
-        let _ = see(mut child, "F5 run")?
+        let _ = see(mut child, "F5 Run")?
         child.child.write_all(b"\x1b[15~")?
         let _ = see(mut child, "Checking tests")?
         child.child.write_all(b"ignored while checking")?
-        let _ = see(mut child, "Checks finished", 45)?
+        let failed = see(mut child, "4/6 passed", 45)?
+        assert failed.contains("R2 · check 2") && failed.contains("Output  Alt+O")
+        resize_tui(mut child, 22, 68)?
+        let compact = see(mut child, "Alt+O Output")?
+        assert compact.contains("R2 · check 2") && !compact.contains("Traceback")
+        child.child.write_all(b"\x1bo")?
+        let logs = see(mut child, "Alt+O Results")?
+        assert logs.contains("› Output") && logs.contains("Traceback")
+        child.child.write_all(b"\x1bo")?
+        let _ = see(mut child, "› Results")?
+        child.child.write_all(b"\x1b")?
+        let _ = see(mut child, "› Code")?
         let r = bundled(.Python, .Debug)
         child.child.write_all("\x01\x1b[200~${r.reference}\x1b[201~")?
         let _ = see(mut child, "Previous run")?
-        child.child.write_all("\x1b3\x1b[200~${r.reference_tests}\x1b[201~\x1b[15~")?
-        let _ = see(mut child, "Rep complete", 60)?
+        child.child.write_all("\x1b3\x1b[200~${r.reference_tests}\x1b[201~\x1bo")?
+        let _ = see(mut child, "› Previous output")?
+        child.child.write_all(b"\x1b[15~")?
+        let done = see(mut child, "F6 Next", 60)?
+        assert done.contains("Rep complete") && !done.contains("F5 Run")
         quit_tui(mut child)?
         let observed = cli_ok(root, ["history"])?
         assert observed.contains("passed") && observed.contains("Independent")
@@ -176,7 +251,7 @@ test "offline CLI to real failed and passing checks, history and fresh revisit" 
         assert sessions.len() == 1 && sessions[0].attempt.code == r.reference
         let again = open_tui(root, ["revisit", sessions[0].attempt.id.clone()])?
         defer close_tui(move again)
-        let _ = see(mut again, "F5 run")?
+        let _ = see(mut again, "F5 Run")?
         quit_tui(mut again)?
         let after = history(mut db, "My practice")?
         assert after.len() == 2 && after[0].attempt.rep_id == sessions[0].attempt.rep_id
@@ -211,11 +286,11 @@ printf '# external edit\n' >> "$2"
         file_mode(editor, 0o700)?
         let t = open_tui(root, [], "\"$editor\" 'argument with spaces'")?
         defer close_tui(move t)
-        let _ = see(mut t, "F5 run")?
+        let _ = see(mut t, "F5 Run")?
         t.child.write_all(b"\x06solve\r")?
-        let _ = see(mut t, "Match selected")?
+        let _ = see(mut t, "1 of 1")?
         t.child.write_all(b"\x1b")?
-        let _ = see(mut t, "Find closed")?
+        let _ = see(mut t, "F5 Run")?
         t.child.write_all(b"\x1b[200~renamed\x1b[201~")?
         let _ = see(mut t, "def renamed")?
         t.child.write_all(b"\x1a")?
@@ -242,7 +317,7 @@ printf '# external edit\n' >> "$2"
         let clicked = false
         for row in 0..t.screen.rows() {
             let line = t.screen.row_text(row)
-            if (try line.find("Write your own")) is .Ok(index) {
+            if (try line.find("assert solve(value)")) is .Ok(index) {
                 let x = std.text.str_width(line[0..index]) + 1
                 t.child.write_all("\x1b[<0;$x;${row + 1}M\x1b[<0;$x;${row + 1}m")?
                 clicked = true
@@ -260,7 +335,7 @@ printf '# external edit\n' >> "$2"
         t.child.write_all(b"\x1b[19~")?
         let _ = see(mut t, "Replace this rep?")?
         t.child.write_all(b"3")?
-        let _ = see(mut t, "CATCH THE EXPIRATION BUG")?
+        let _ = see(mut t, "Catch the expiration bug")?
         t.child.write_all(b"\x1b2\x01\x1b[200~no edit allowed\x1b[201~")?
         quit_tui(mut t)?
         let after = history(mut db, profile.name)?
@@ -283,12 +358,12 @@ test "onboarding uses defaults and demo keeps its edits and assistance out of th
         assert cli_ok(root, ["profiles"])?.contains("Morning practice · Python · Experienced, but rusty · 5 min")
         let preview = open_tui(root, ["demo"])?
         defer close_tui(move preview)
-        let screen = see(mut preview, "PREVIEW")?
+        let screen = see(mut preview, "Preview · clears on exit")?
         assert screen.contains("TypeScript") && !screen.contains("Morning practice")
         preview.child.write_all(b"\x1b[20~")?
-        let _ = see(mut preview, "Preview uses only the bundled rep")?
+        let _ = see(mut preview, "Preview includes one rep")?
         preview.child.write_all(b"\x1bOQ")?
-        let _ = see(mut preview, "HINT 1")?
+        let _ = see(mut preview, "Hint 1")?
         preview.child.write_all(b"\x1b3\x1b[200~// preview only\x1b[201~")?
         let _ = see(mut preview, "// preview only")?
         quit_tui(mut preview)?

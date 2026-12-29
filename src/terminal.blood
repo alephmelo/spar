@@ -68,11 +68,11 @@ priv fn start_job(mut w: Workspace) -> Work fails { Error } {
     w.request = .None
     if w.detail != .Checks { w.checks() }
     if action == .Assess && w.session is .Some(s) {
-        w.status = "Checking tests · Esc cancels"
+        w.status = "Checking tests"
         return .Assess(s.clone())
     }
     require(action == .Prepare && !w.launch.demo, "Preparation is unavailable in preview")?
-    w.status = "Preparing a rep · Esc cancels"
+    w.status = "Preparing a rep"
     .Prepare(Batch {
         root: w.launch.root.clone(), profile: w.launch.profile.clone(), difficulty: w.launch.difficulty,
     })

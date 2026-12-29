@@ -40,19 +40,11 @@ pub fn Language.image(l: Language) -> str {
 @std.Json(rename_all: "lowercase")
 pub enum Mode { Build, Debug, Test }
 
-pub fn Mode.task(m: Mode) -> str {
+pub fn Mode.label(m: Mode) -> str {
     match m {
-        .Build => "Build: implement"
-        .Debug => "Debug: fix a bug"
-        .Test => "Test: write tests"
-    }
-}
-
-pub fn Mode.starting_point(m: Mode) -> str {
-    match m {
-        .Build => "You get a function stub. Implement the required behavior. The starter is expected to fail checks."
-        .Debug => "You get an implementation with one intentional bug. It may already pass some checks. Fix it and add a regression test."
-        .Test => "You get a correct, read-only implementation. Write tests that pass it and catch the hidden buggy versions."
+        .Build => "Build"
+        .Debug => "Debug"
+        .Test => "Test"
     }
 }
 

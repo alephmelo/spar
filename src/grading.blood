@@ -68,10 +68,7 @@ priv fn assess(e: Engine, r: Rep, code: str, tests: str, job: std.sync.Channel<s
     let learner: Vec<Script> = [Script { name: "Your tests", code: tests.clone() }]
     if r.mode == .Test {
         if empty {
-            return Evaluation { checks: [CheckResult {
-                name: "Write your own tests", status: "failed",
-                detail: "The Tests editor is empty. Add assertions using solve(value) that distinguish correct behavior from bugs.",
-            }] }
+            return Evaluation { checks: [verdict("Add tests that catch the buggy implementations", false)] }
         }
         let result = evaluate(e, l, r.reference, learner, job)?
         if !result.passed() { return move result }
@@ -88,16 +85,13 @@ priv fn assess(e: Engine, r: Rep, code: str, tests: str, job: std.sync.Channel<s
     let result = evaluate(e, l, code, checks, job)?
     if r.mode == .Debug {
         if empty {
-            result.checks.push(CheckResult {
-                name: "Add a regression test", status: "failed",
-                detail: "Write a test in Tests that catches the original bug. Examples are provided in the brief.",
-            })
+            result.checks.push(verdict("Add a test that fails before the fix", false))
         } else if result.passed() {
             // Additional grading runs contribute only a verdict. Their captured
             // output may contain the reference or a hidden implementation.
             let correct = evaluate(e, l, r.reference, learner, job)?.passed()
             let caught = evaluate(e, l, r.starter, learner, job)?.assertion_failed()
-            result.checks.push(verdict("Regression test detects the bug and accepts correct behavior", correct && caught))
+            result.checks.push(verdict("Test passes the reference and catches the original bug", correct && caught))
         }
     }
     result

@@ -68,7 +68,7 @@ priv fn fixture_file(root: str, name: str) -> str needs { std.sys.Fs } fails { s
 @tag("container")
 @timeout(ms: 180000)
 test "online preparation sends a scoped request, retries once, and validates before admission" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("spar-provider")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let root = tmp.path()
@@ -101,5 +101,15 @@ test "online preparation sends a scoped request, retries once, and validates bef
         assert !denied.success && denied.stderr.contains("allowance") && !denied.text().contains("HIDDEN DETAIL")
         assert fixture_file(root, "denied")? == "call\n"
         assert queue(mut db, "My practice")?.len() == 1
+        // The admitted rep is still usable after the provider becomes unavailable.
+        let t = open_tui(root, [], "vi", true)?
+        defer close_tui(move t)
+        let practice = see(mut t, "F5 Run")?
+        assert practice.contains("Hard · 5 min") && practice.contains("Filter cache entries by expiry.")
+        assert practice.contains("Input guarantees") && practice.contains("Requirements")
+        assert !practice.contains("YOUR TASK") && !practice.contains("INTERFACE")
+        t.child.write_all(b"\x1bOP\x1b[F")?
+        let _ = see(mut t, "R1 · Behavior R1")?
+        quit_tui(mut t)?
     }
 }

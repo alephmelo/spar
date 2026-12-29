@@ -20,7 +20,7 @@ pub fn Engine.program(e: Engine) -> str { if e == .Apple { "container" } else { 
 
 priv fn require_image(e: Engine, l: Language, job: std.sync.Channel<str>) needs { std.sys.Process, std.sys.Env } fails { Error } {
     let result = invoke(e.program(), ["image", "inspect", l.image()], 10, job)?
-    if !result.success { fail stop("${e.name()} runner image or service unavailable. Run `spar setup`.") }
+    if !result.success { fail stop("${l.label()} unavailable on ${e.name()}. Run `spar setup`.") }
 }
 
 priv fn available(e: Engine, l: Language, job: std.sync.Channel<str>) needs { std.sys.Process, std.sys.Env } fails { Error } {

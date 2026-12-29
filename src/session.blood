@@ -58,12 +58,22 @@ priv fn revisit(mut db: bsqlite.Database, p: Profile, id: Option<str>) needs {
     fail problem("No matching completed attempt in this profile. See `spar history`.")
 }
 
-priv fn describe_history(sessions: Vec<Session>) -> str {
+priv fn elapsed(seconds: u64) -> str {
+    let pad = if seconds % 60 < 10 { "0" } else { "" }
+    "${seconds / 60}:$pad${seconds % 60}"
+}
+
+priv fn describe_history(sessions: Vec<Session>, show_ids: bool = true) -> str {
     if sessions.is_empty() { return "No practice recorded yet.\n" }
     let out = ""
     for s in sessions {
         let a = s.attempt
-        out.push("${s.rep.title} · ${s.rep.skill} · ${a.outcome} · ${a.assistance()} · ${a.active_seconds}s\n  ${a.id}\n")
+        let status = a.outcome.replace("-", " ")
+        out.push(s.rep.title)
+        if show_ids { out.push("   ${a.id}") }
+        out.push("\n  ${s.rep.mode.label()} · ${s.rep.skill} · $status")
+        if a.outcome == "passed" || a.hints > 0 || a.viewed_solution { out.push(" · ${a.assistance()}") }
+        out.push(" · ${elapsed(a.active_seconds)}\n")
     }
     out
 }

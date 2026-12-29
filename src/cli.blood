@@ -1,11 +1,11 @@
 namespace spar
 
 @derive(cli.Command)
-@cli.Command(name: "spar", about: "Your agent sets the challenge. You write the code.", version: "0.1.0")
+@cli.Command(name: "spar", about: "Run spar to start or resume Python or TypeScript practice.", version: "0.1.0")
 pub struct Options {
     @cli.Command(help: "Local data directory (or SPAR_HOME)", value_name: "PATH")
     pub data_dir: Option<std.path.OsPath>
-    @cli.Command(help: "New exercises only. Choose path, easy, medium or hard.", default: "path")
+    @cli.Command(help: "New reps only. Choose path, easy, medium or hard.", default: "path", value_name: "LEVEL")
     pub difficulty: str
     pub action: Action
 }
@@ -28,19 +28,21 @@ pub struct Onboarding {
 pub enum Action {
     @cli.Command(root: true, help: "Resume a draft or start a practice session.")
     Practice
-    @cli.Command(help: "List the practice categories and topics.")
-    Topics
-    @cli.Command(help: "Create or update a practice profile.")
+    @cli.Command(help: "Preview a temporary exercise offline.")
+    Demo { @cli.Command(help: "python or typescript", default: "typescript") language: str }
+    @cli.Command(help: "Create or update a profile.")
     Init(Onboarding)
-    @cli.Command(help: "List profiles or switch the active profile.")
-    Profiles { @cli.Command(positional: true) name: Option<str> }
-    @cli.Command(help: "Prepare up to five validated reps. Online generation uses Codex allowance.")
+    @cli.Command(help: "Prepare the Python and TypeScript runners.")
+    Setup
+    @cli.Command(help: "Queue up to five reps. Online generation uses Codex allowance.")
     Prepare {
         @cli.Command(help: "Number of reps to add", default: "1") count: u64
         @cli.Command(help: "Validate bundled examples without an AI call") offline: bool
     }
-    @cli.Command(help: "Prepare the Python and TypeScript container runners.")
-    Setup
+    @cli.Command(help: "List or switch profiles.")
+    Profiles { @cli.Command(positional: true) name: Option<str> }
+    @cli.Command(help: "List practice topics.")
+    Topics
     @cli.Command(help: "Check Codex authentication and isolated runtimes.")
     Doctor
     @cli.Command(help: "Show or save generation settings across profiles.")
@@ -54,8 +56,6 @@ pub enum Action {
     Path
     @cli.Command(help: "Retry a completed rep from this profile without a model call.")
     Revisit { @cli.Command(positional: true) attempt_id: Option<str> }
-    @cli.Command(help: "Preview the editor with a bundled exercise and temporary history.")
-    Demo { @cli.Command(help: "python or typescript", default: "typescript") language: str }
 }
 
 priv fn print_text(s: str) needs { std.sys.Stdio } fails { Error } {
@@ -98,20 +98,19 @@ priv fn ask(label: str, fallback: str) -> str needs { std.sys.Stdio } fails { Er
 priv fn onboard(mut db: bsqlite.Database, form: Onboarding) -> Profile needs {
     std.sys.Fs, std.sys.Clock, std.sys.Stdio
 } fails { Error } {
-    print_text("\nspar / make room for practice\n\n")?
-    let language = parse_language(form.language ?? ask("Practice language (python/typescript)", "typescript")?)?
+    let language = parse_language(form.language ?? ask("Language (python/typescript)", "typescript")?)?
     let name = form.name ?? ask("Profile name", std.text.lower(language.label()))?
     let experience = form.experience ?? ask("Experience", "Experienced, but rusty")?
     let focus = if form.focus.is_empty() {
-        ask("Focus (comma separated)", "Backend,Data processing,Testing")?.split(",")
+        ask("Focus (comma separated)", "Backend, Data processing, Testing")?.split(",")
     } else { form.focus.clone() }
     let minutes = if form.minutes is .Some(m) { m } else {
-        let value = ask("Session length in minutes", "5")?
+        let value = ask("Session (1–15 min)", "5")?
         std.num.parse_u64(value) catch { _ => fail stop("Session length must be 1–15 minutes") }
     }
     let p = Profile { name: name.clone(), language, experience: experience.clone(), interests: focus.map { s => s.trim() }, minutes }
     save_profile(mut db, p)?
-    print_text("\nProfile saved. Generation sends your selected profile, recent exercise families and feedback to Codex using your ChatGPT login and normal allowance. Your code stays local.\n\nRun `spar setup`, then `spar`. Try `spar demo` to preview the editor.\n")?
+    print_text("Profile saved. Generation uses your Codex allowance and shares your profile,\nrecent exercise families and feedback with Codex. Your code stays local.\n")?
     p
 }
 
@@ -158,8 +157,8 @@ priv fn configure(mut db: bsqlite.Database, root: str, model: Option<str>, effor
     }
     let model_label = s.model ?? "Codex default"
     let effort_label = s.effort ?? "model default"
-    print_text("Generation settings · $root\nModel: $model_label\nReasoning effort: $effort_label\n")?
-    print_text("Applies to new generation across all profiles here. Cached reps keep their original settings.\nModel access and effort support are checked by Codex during generation.\n")?
+    print_text("Model: $model_label\nReasoning effort: $effort_label\n")?
+    print_text("New reps for all profiles in ${terminal.sanitize(root)}\nCodex checks support during generation.\n")?
 }
 
 priv fn doctor(root: str, settings: Settings) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Error } {
@@ -244,7 +243,10 @@ priv fn dispatch(options: Options) -> Option<Launch> needs {
     let db = open_db(root)?
     defer bsqlite.Database.close(move db)
     match options.action {
-        .Init(form) => { let _ = onboard(mut db, form)? }
+        .Init(form) => {
+            let _ = onboard(mut db, form)?
+            print_text("Run `spar setup`, then `spar`.\n")?
+        }
         .Profiles(name) => profiles(mut db, name)?
         .Config { model, effort } => configure(mut db, root, model, effort)?
         .Setup => cli_job(.Setup)?

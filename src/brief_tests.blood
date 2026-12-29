@@ -9,7 +9,8 @@ test "read-only examples adapt to width without changing the JSON or leaking hin
     let wide = a.rows.len()
     a.layout(32, .Python, true)
     assert a.rows.len() > wide
-    assert a.source.starts_with("A cache entry") && !a.source.contains(r.hints[0]) && !a.source.contains(r.reference)
+    assert a.source.starts_with(r.brief) && !a.source.contains(r.hints[0]) && !a.source.contains(r.reference)
+    assert a.source.find("Requirements")? < a.source.find("Example 1")?
     let json = std.json.Value.parse(r.examples[0].input_json)?
     let text = format_value(json, 50, 0, 0)
     assert text.contains("\n") && text.contains(r#"{"key": "tea", "created": 10, "ttl": 5}"#)
@@ -26,8 +27,8 @@ test "feedback orders failures first, links requirements and removes terminal co
         CheckResult { name: "R1 · ordering", status: "passed" },
         CheckResult { name: "R2 · expiry", status: "failed", stdout: "\x1b[31mred\x1b[0m", detail: "Not equal" },
     ] }
-    let (results, output) = feedback(session, result, true)
-    assert results.starts_with("Previous run") && results.find("expiry")? < results.find("ordering")?
+    let (results, output) = feedback(session, result)
+    assert results.find("expiry")? < results.find("ordering")?
     assert results.contains(r.requirements[1].description)
     let a = Article {}
     a.set(output)

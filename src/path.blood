@@ -55,13 +55,14 @@ priv fn recommended(levels: Vec<Milestone>) -> Difficulty {
 
 priv fn describe_path(levels: Vec<Milestone>) -> str {
     let next = recommended(levels)
-    let text = "Foundations → Patterns → Challenges\n"
+    let text = ""
     for i in 0..levels.len() {
         let m = levels[i]
         let mark = if m.reached() { "✓" } else if m.level == next { "→" } else { "·" }
-        text.push("\n$mark L${i + 1} ${m.level.stage()} · ${m.level.label()}\n")
+        if i > 0 { text.push("\n") }
+        text.push("$mark L${i + 1} ${m.level.stage()} · ${m.level.label()}\n")
         text.push("  ${m.completed.len()}/6 reps · ${m.topics.len()}/3 topics · ${m.modes.len()}/2 modes\n")
     }
-    text.push("\nEach milestone takes 6 distinct reps passed independently across 3 topics and 2 modes. Replays count once. Assisted and older unrated reps stay in history.\n")
+    text.push("\nOnly independent passes on rated reps count. Replays count once.\n")
     text
 }

@@ -7,12 +7,12 @@ priv fn bundled(language: Language, mode: Mode) -> Rep {
         .Debug => "The cache that never forgets"
         .Test => "Catch the expiration bug"
     }
-    let brief = match mode {
-        .Build => "Implement the function from this specification."
-        .Debug => "Repair the comparison and add a regression test."
-        .Test => "Write tests that accept the correct implementation and catch an expiration boundary bug. The implementation is read-only."
+    let task = match mode {
+        .Build => "Implement `solve(value)` to return the keys of live cache entries."
+        .Debug => "Fix `solve(value)` so it returns only live cache keys. Add a test that fails before the fix."
+        .Test => "Write tests for `solve(value)` that pass on the code shown and catch an expiration bug."
     }
-    let intro = "A cache entry is live strictly before its expiration time. Implement solve(value), returning live entry keys in input order. value contains now (integer) and entries (an array of {key: string, created: integer, ttl: nonnegative integer}). All numbers are safe integers. Entries expire at created + ttl, including the exact boundary. There are at most 100 entries. Do not mutate the input."
+    let input = "`value` contains the current time `now` and an array of up to 100 `entries`. Each entry has a string `key`, a creation time `created` and a nonnegative lifetime `ttl`. All numbers are safe integers."
     let source = match language { .Python => python_cache(), .Typescript => typescript_cache() }
     let starter = match mode {
         .Build => source.stub.clone()
@@ -21,11 +21,11 @@ priv fn bundled(language: Language, mode: Mode) -> Rep {
     }
     Rep {
         version: 2, title: move title, language, mode, skill: "boundaries", family: "cache-expiration", minutes: 5,
-        brief: "$intro $brief", starter: move starter,
+        brief: "$task\n\n$input", starter: move starter,
         requirements: [
-            Requirement { id: r#"R1"#, description: r#"Return live keys in input order; preserve input."# },
-            Requirement { id: r#"R2"#, description: r#"An entry is expired when now >= created + ttl; ttl 0 expires immediately."# },
-            Requirement { id: r#"R3"#, description: r#"An empty cache returns an empty list."# },
+            Requirement { id: "R1", description: "Return live keys in input order without changing the input." },
+            Requirement { id: "R2", description: "Entries expire when now >= created + ttl, even if ttl is 0." },
+            Requirement { id: "R3", description: "Return an empty list for an empty cache." },
         ],
         examples: [
             Example { input_json: r#"{"now":14,"entries":[{"key":"tea","created":10,"ttl":5}]}"#, output_json: r#"["tea"]"#, explanation: r#"The entry is still live one second before expiration."# },

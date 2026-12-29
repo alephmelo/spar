@@ -34,31 +34,48 @@ priv fn right_label(mut g: terminal.Grid, right: u64, y: u64, width: u64, text: 
     label(mut g, remaining(right, len), y, len, text, style)
 }
 
-priv fn panel(mut g: terminal.Grid, a: ui.tokens.Area, title: str, focus: bool) {
-    terminal.draw_box(mut g, a, .Rounded, if focus { ink(255) } else { ink(96) })
-    label(mut g, a.x.to_u64() + 2, a.y.to_u64(), remaining(a.w.to_u64(), 4), " $title ", if focus { bold(255) } else { bold(192) })
+// A single heading separates panes. The marker keeps focus visible even
+// when a terminal maps the two shades of gray to the same color.
+priv fn pane_heading(mut g: terminal.Grid, a: ui.tokens.Area, title: str, key: str, info: str, focus: bool) {
+    let x = a.x.to_u64()
+    let y = a.y.to_u64()
+    let end = a.right() - 1
+    if focus { label(mut g, x - 1, y, 1, "›", bold(255)) }
+    let at = terminal.put_str_clipped(mut g, x + 1, y, end - x - 1, title, bold(if focus { 255 } else { 212 }))
+    if !key.is_empty() && end >= at + 4 + std.text.str_width(key) + std.text.str_width(info) {
+        at = terminal.put_str_clipped(mut g, at + 2, y, remaining(end, at + 2), key, ink(159))
+    }
+    let length = std.num.min(std.text.str_width(info), remaining(end, at + 2))
+    let rule = remaining(end, at + length + (if length > 0 { 4 } else { 2 }))
+    if rule > 1 { terminal.hline(mut g, at + 2, y, rule, .Rounded, ink(if focus { 166 } else { 83 })) }
+    if length > 0 { right_label(mut g, end, y, length, info, ink(191)) }
 }
 
 priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, lang: Language,
-    title: str, focus: bool, markup: bool) {
+    title: str, key: str, info: str, focus: bool, markup: bool, empty: str = "") {
     if a.is_empty() { return }
-    panel(mut g, a, title, focus)
     let inner = a.inset(1, 1)
     let height = inner.h.to_u64()
     doc.layout(inner.w.to_u64(), lang, markup)
     let total = doc.rows.len()
     doc.top = std.num.min(doc.top, remaining(total, height))
     let end = std.num.min(doc.top + height, total)
+    let meta = info.clone()
+    if total > height {
+        if !meta.is_empty() { meta.push("   ") }
+        meta.push("${doc.top + 1}–$end/$total")
+    }
+    pane_heading(mut g, a, title, key, meta, focus)
+    if doc.source.is_empty() {
+        label(mut g, inner.x.to_u64(), inner.y.to_u64(), inner.w.to_u64(), empty, ink(172))
+        return
+    }
     for i in doc.top..end {
         let x = inner.x.to_u64()
         let y = inner.y.to_u64() + i - doc.top
         for part in doc.rows[i].pieces {
             x = terminal.put_str_clipped(mut g, x, y, remaining(inner.right(), x), part.text, syntax_style(part.tone))
         }
-    }
-    if total > height {
-        let info = " ${doc.top + 1}–$end/$total "
-        right_label(mut g, a.right() - 2, a.bottom() - 1, remaining(a.w.to_u64(), 4), info, ink(171))
     }
 }
 
@@ -91,23 +108,24 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
     }
 }
 
-priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, title: str, focus: bool,
-    cursor: bool, locked: bool, placeholder: str) {
-    let width = a.w.to_u64()
+priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, title: str, key: str,
+    focus: bool, cursor: bool, state: str, placeholder: str) {
     let height = a.h.to_u64() - 2
     let gutter_size = gutter(e)
     let left = a.x.to_u64() + 1 + gutter_size
     let right = a.right() - 1
-    let state = if e.dirty() { "● unsaved" } else if locked { "read-only" } else { "saved" }
-    panel(mut g, a, title, focus)
-    right_label(mut g, right - 1, a.y.to_u64(), remaining(width, std.text.str_width(title) + 6), " $state ", ink(193))
     e.layout(right - left - 1)
     e.ensure_visible(height)
     let row = e.cursor_row()
     let caret = e.selection.caret
     let line = e.rows[row].number
-    let col = cell_width(e.doc.text(), line_start(e.doc.text(), caret), caret) + 1
-    right_label(mut g, right - 1, a.bottom() - 1, width - 4, " $line:$col ", ink(172))
+    let info = if e.dirty() { "Unsaved" } else { state.clone() }
+    if focus {
+        let col = cell_width(e.doc.text(), line_start(e.doc.text(), caret), caret) + 1
+        if !info.is_empty() { info.push("   ") }
+        info.push("$line:$col")
+    }
+    pane_heading(mut g, a, title, key, info, focus)
     for i in e.top..std.num.min(e.rows.len(), e.top + height) {
         let r = e.rows[i]
         let y = a.y.to_u64() + 1 + i - e.top
@@ -124,69 +142,107 @@ priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, titl
 }
 
 priv fn draw_header(mut g: terminal.Grid, w: Workspace) {
-    let wide = g.cols >= 100
-    let left = if wide { g.cols - 25 } else { g.cols - 1 }
-    let title = "MAKE ROOM FOR YOUR NEXT REP"
-    let meta = "${w.launch.profile.language.label()} · ${w.launch.profile.name}"
-    let assist = "No active rep"
+    let title = "Practice"
+    let context = if w.launch.demo { "Preview · clears on exit" } else { terminal.sanitize(w.launch.profile.name) }
+    let meta = w.launch.profile.language.label()
+    let progress = ""
     if w.session is .Some(s) {
         let r = s.rep
-        title = std.text.upper(r.title)
-        let sec = w.active / SECOND
-        let pad = if sec % 60 < 10 { "0" } else { "" }
+        title = terminal.sanitize(r.title)
         let level = if r.difficulty is .Some(d) { " · ${d.label()}" } else { "" }
-        meta = "${r.language.label()} · ${r.mode.task()}$level · ~${r.minutes} min    ${sec / 60}m $pad${sec % 60}s active"
-        assist = s.attempt.assistance()
+        meta = "${r.mode.label()} · ${r.language.label()}$level · ${r.minutes} min"
+        if s.attempt.viewed_solution || s.attempt.hints > 0 || s.attempt.outcome == "passed" {
+            progress.push("${s.attempt.assistance()}   ")
+        }
+        progress.push(elapsed(w.active / SECOND))
+        if std.text.str_width(meta) + std.text.str_width(progress) + 13 <= g.cols { progress.push(" active") }
     }
-    label(mut g, 1, 0, 6, " spar ", selected())
-    label(mut g, 9, 0, left - 9, terminal.sanitize(title), bold(255))
-    label(mut g, 2, 1, left - 2, terminal.sanitize(meta), ink(192))
-    if wide {
-        let name = if w.launch.demo { "PREVIEW" } else { w.launch.profile.name.clone() }
-        right_label(mut g, g.cols - 2, 0, 22, terminal.sanitize(name), ink(185))
-        right_label(mut g, g.cols - 2, 1, 22, assist, ink(238))
-    }
+    let context_width = std.num.min(g.cols / 3 + 2, std.text.str_width(context))
+    label(mut g, 2, 0, g.cols - context_width - 6, title, bold(255))
+    right_label(mut g, g.cols - 2, 0, context_width, context, ink(184))
+    label(mut g, 2, 1, g.cols - 4, meta, ink(206))
+    right_label(mut g, g.cols - 2, 1, remaining(g.cols, std.text.str_width(meta) + 6), progress, ink(187))
 }
 
 priv fn draw_footer(mut g: terminal.Grid, w: Workspace) {
-    let cols = g.cols
-    let y = g.rows - 3
-    let dirty = w.code.dirty() || w.tests.dirty()
-    let save = if w.session.is_none() { "No active rep" } else if dirty { "● Unsaved edits" } else { "✓ Saved locally" }
-    let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-    let prefix = if w.busy { spinner[(w.tick / 100_000_000) % 10].clone() } else if w.detail == .Failure { "!" } else { "·" }
-    label(mut g, 2, y, cols - 22, "$prefix ${w.status}", ink(197))
-    right_label(mut g, cols - 2, y, 17, save, ink(230))
-    let controls = if w.busy { "Esc cancel    Ctrl+Q save and quit" }
-        else if cols >= 100 { "F5 run    F2 hint    Ctrl+F find    F3 editor    F6 next    F10 help    Ctrl+Q quit" }
-        else { "F5 run   F2 hint   Ctrl+F find   F6 next   F10 help   Ctrl+Q quit" }
-    label(mut g, 2, y + 1, cols - 3, controls, bold(240))
-    label(mut g, 2, y + 2, cols - 3, "Alt+1–4 focus    Alt+O output    Alt+↑/↓ scroll brief", ink(177))
+    let y = g.rows - 1
+    let edge = g.cols - 2
+    let fixed = "F10 Help   Ctrl+Q Quit"
+    let width = edge - std.text.str_width(fixed) - 5
+    right_label(mut g, edge, y, g.cols - 4, fixed, ink(194))
+    if w.busy {
+        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        let frame = spinner[(w.tick / 100_000_000) % 10]
+        label(mut g, 2, y, 10, "Esc Cancel", bold(255))
+        label(mut g, 2, y - 1, g.cols - 4, "$frame ${w.status}", ink(214))
+        return
+    }
+    if !w.status.is_empty() {
+        label(mut g, 2, y - 1, g.cols - 4, w.status, ink(212))
+    }
+    let reading = w.focus == .Results && (w.detail == .History || w.detail == .Reference)
+    let (action, keys) = if reading {
+        let more = w.results.rows.len() + 2 > w.layout.results.h.to_u64()
+        ("Esc Back", if more { "↑/↓ Scroll" } else { "" })
+    } else if w.session.is_none() { ("F6 Retry", "F7 History") }
+    else if w.done() && w.launch.demo { ("F4 Solution", "F7 History") }
+    else if w.done() { ("F6 Next", "F4 Solution   F7 History") }
+    else if w.focus == .Output && w.layout.results.is_empty() { ("F5 Run", "Alt+O Results   Esc Back") }
+    else if w.detail == .Checks && w.layout.output.is_empty() && !w.output.source.is_empty() {
+        ("F5 Run", "F2 Hint   Alt+O Output")
+    } else if g.cols >= 100 { ("F5 Run", "F2 Hint   Ctrl+F Find   F3 Editor   Alt+↑/↓ Brief") }
+    else { ("F5 Run", "F2 Hint   Ctrl+F Find") }
+    let next = terminal.put_str(mut g, 2, y, action, bold(255)) + 3
+    label(mut g, next, y, remaining(width + 2, next), keys, ink(207))
+}
+
+priv fn draw_find(mut g: terminal.Grid, w: Workspace) {
+    let y = g.rows - 1
+    let help = if w.status.is_empty() { "Enter Next   Esc Close" } else { "${w.status}    Enter Next   Esc Close" }
+    let width = g.cols - std.text.str_width(help) - 13
+    let query = ui.tokens.fit(w.search, width, .Left)
+    label(mut g, 2, y, 5, "Find", bold(255))
+    label(mut g, 8, y, width, query, ink(234))
+    right_label(mut g, g.cols - 2, y, g.cols - 4, help, ink(202))
+    terminal.set_cursor(mut g, 8 + std.text.str_width(query), y, true)
 }
 
 priv fn draw_modal(mut g: terminal.Grid, mut w: Workspace) {
-    if w.modal == .None { return }
     terminal.hide_cursor(mut g)
-    let width = std.num.min(70, g.cols - 6)
-    let height = if w.modal == .Help { std.num.min(g.rows - 2, 25) } else { 5 }
-    let x = (g.cols - width) / 2
-    let y = (g.rows - height) / 2
-    let box = rect(x, y, width, height)
-    terminal.clear_rect(mut g, box, ink(230))
-    if w.modal == .Help {
-        draw_article(mut g, mut w.help, box, w.launch.profile.language, "Keyboard guide · ↑/↓ scroll · Esc close", true, true)
-        return
+    if w.modal == .Find { draw_find(mut g, w); return }
+    let y = g.rows - 1
+    let reveal = w.modal == .Solution
+    let title = if reveal { "Reveal solution?" } else { "Replace this rep?" }
+    let detail = if reveal { "This counts as assisted practice." } else { "Choosing a reason ends this attempt." }
+    let choices = if reveal { "Enter Reveal" } else { "1 Too large   2 Unclear   3 Broken" }
+    let next = terminal.put_str(mut g, 2, y - 1, title, bold(255)) + 2
+    label(mut g, next, y - 1, g.cols - next - 2, detail, ink(208))
+    label(mut g, 2, y, g.cols - 16, choices, bold(237))
+    right_label(mut g, g.cols - 2, y, 10, "Esc Cancel", ink(190))
+}
+
+priv fn draw_feedback(mut g: terminal.Grid, mut w: Workspace, lang: Language) {
+    let count = ""
+    if w.detail == .Checks && w.result is .Some(r) {
+        let passed: u64 = 0
+        for c in r.checks { if c.status == "passed" { passed += 1 } }
+        count = "$passed/${r.checks.len()} passed"
     }
-    let (title, line1, line2) = match w.modal {
-        .Find => ("Find · Enter next · Esc close", ui.tokens.fit(w.search, width - 6, .Left), w.status.clone())
-        .Solution => ("Reveal solution?", "This records assistance on an unfinished rep.", "Enter reveal    Esc cancel")
-        .Replace => ("Replace this rep?", "1 too large    2 unclear    3 broken", "Record feedback and start another rep, or Esc to cancel.")
-        _ => return
+    let title = match w.detail {
+        .History => "History"
+        .Reference => "Solution"
+        .Failure => "Error"
+        .Checks => if w.stale { "Previous run" }
+            else if w.session is .Some(s) && s.attempt.outcome == "passed" { "Rep complete" }
+            else { "Results" }
     }
-    panel(mut g, box, title, true)
-    label(mut g, x + 2, y + 1, width - 4, line1, bold(252))
-    label(mut g, x + 2, y + 3, width - 4, line2, ink(194))
-    if w.modal == .Find { terminal.set_cursor(mut g, x + 2 + std.text.str_width(line1), y + 1, true) }
+    let shortcut = if w.detail == .History || w.detail == .Reference { "" } else { "Alt+4" }
+    draw_article(mut g, mut w.results, w.layout.results, lang, title, shortcut, count,
+        w.focus == .Results, w.detail == .Reference || w.detail == .Failure, "No checks yet.")
+    let output = if w.stale { "Previous output" } else { "Output" }
+    let key = if w.focus == .Output && w.layout.results.is_empty() { "" } else { "Alt+O" }
+    draw_article(mut g, mut w.output, w.layout.output, lang, output, key, "",
+        w.focus == .Output, false, "No output.")
 }
 
 priv fn draw(mut g: terminal.Grid, mut w: Workspace) {
@@ -195,32 +251,43 @@ priv fn draw(mut g: terminal.Grid, mut w: Workspace) {
     let rows = g.rows
     terminal.clear_rect(mut g, rect(0, 0, cols, rows), ink(231))
     terminal.hide_cursor(mut g)
-    w.layout = arrange(cols, rows, w.focus, w.detail)
-    if w.layout.code.is_empty() {
-        label(mut g, 0, 0, cols, "Spar needs a little more room: 68 × 22.", bold(255))
-        label(mut g, 0, 1, cols, "Resize or Ctrl+Q to save and exit.", ink(193))
+    w.layout = arrange(cols, rows, w)
+    if cols < 68 || rows < 22 {
+        label(mut g, 0, 0, cols, "Resize to at least 68 × 22.", bold(255))
+        if rows > 1 { label(mut g, 0, 1, cols, "Ctrl+Q Save and quit", ink(193)) }
+        return
+    }
+    let l = w.launch.profile.language
+    if w.modal == .Help {
+        let guide = rect((cols - 66) / 2, (rows - 20) / 2, 66, 21)
+        draw_article(mut g, mut w.help, guide, l, "Shortcuts", "", "Esc Close", false, true)
         return
     }
     draw_header(mut g, w)
-    let l = w.launch.profile.language
-    let ext = l.extension()
-    draw_article(mut g, mut w.brief, w.layout.brief, l, "1 Brief", w.focus == .Brief, true)
-    let typing = !w.busy && !w.done() && w.session.is_some() && w.modal == .None
-    let writable = w.editable(.Code)
-    draw_editor(mut g, mut w.code, w.layout.code, "2 Code · solution.$ext", w.focus == .Code,
-        typing && w.focus == .Code && writable, !writable, "Your next rep’s code will appear here.")
-    let test_hint = if w.session.is_none() { "Tests become editable when a rep is ready." }
-        else if l == .Python { "Write your own tests · assert solve(value) == expected" }
-        else { "Write your own tests · assert.deepEqual(solve(value), expected)" }
-    draw_editor(mut g, mut w.tests, w.layout.tests, "3 Tests · tests.$ext", w.focus == .Tests,
-        typing && w.focus == .Tests, !typing && w.modal == .None, test_hint)
-    let title = match w.detail {
-        .History => "4 History · Esc returns"
-        .Reference => "4 Solution · Esc returns"
-        _ => "4 Results · Alt+4 expand"
+    if w.session is .Some(s) {
+        if cols >= 100 {
+            terminal.vline(mut g, w.layout.brief.right(), 3, w.layout.brief.h.to_u64() - 1, .Rounded, ink(82))
+            if !w.layout.results.is_empty() && !w.layout.output.is_empty() {
+                terminal.vline(mut g, w.layout.results.right(), w.layout.results.y.to_u64(),
+                    w.layout.results.h.to_u64() - 1, .Rounded, ink(82))
+            }
+        }
+        draw_article(mut g, mut w.brief, w.layout.brief, l, "Brief", "Alt+1", "", w.focus == .Brief, true)
+        let typing = !w.busy && !w.done() && w.modal == .None
+        let code_state = if s.rep.mode == .Test { "Read-only" } else { "" }
+        draw_editor(mut g, mut w.code, w.layout.code, "Code", "Alt+2", w.focus == .Code,
+            typing && w.focus == .Code && s.rep.mode != .Test, code_state, "")
+        let tests_state = if w.done() || !w.tests.doc.text().is_empty() { "" }
+            else if s.rep.mode == .Build { "Optional" } else if s.rep.mode == .Debug { "Regression test required" } else { "" }
+        let example = if w.done() { "" } else if l == .Python { "assert solve(value) == expected" }
+            else { "assert.deepEqual(solve(value), expected)" }
+        draw_editor(mut g, mut w.tests, w.layout.tests, "Tests", "Alt+3", w.focus == .Tests,
+            typing && w.focus == .Tests, tests_state, example)
+        draw_feedback(mut g, mut w, l)
+    } else {
+        let title = if w.detail == .History { "History" } else if w.detail == .Failure { "Could not prepare a rep" } else { "New rep" }
+        draw_article(mut g, mut w.results, w.layout.results, l, title, "", "", false, w.detail == .Failure,
+            "Generation uses your Codex allowance.")
     }
-    draw_article(mut g, mut w.results, w.layout.results, l, title, w.focus == .Results, w.detail == .Reference)
-    draw_article(mut g, mut w.output, w.layout.output, l, "Output · Alt+O expand", w.focus == .Output, false)
-    draw_footer(mut g, w)
-    draw_modal(mut g, mut w)
+    if w.modal == .None { draw_footer(mut g, w) } else { draw_modal(mut g, mut w) }
 }

@@ -29,11 +29,13 @@ pub struct Workspace {
     pub help: Article = Article {}
     pub layout: Layout = Layout {}
     pub focus: Pane = .Code
+    pub return_focus: Pane = .Code
     pub modal: Modal = .None
     pub detail: Detail = .Checks
     pub search: str = ""
     pub target: Pane = .Code
     pub status: str = ""
+    pub preparation_error: str = ""
     pub result: Option<Evaluation> = .None
     pub stale: bool = false
     pub request: UiAction = .None
@@ -49,9 +51,7 @@ priv const SECOND: u64 = 1_000_000_000
 pub fn Workspace.new(launch: Launch) -> Workspace {
     let l = launch.profile.language
     let w = Workspace { launch: launch.clone(), code: Editor.new("", l), tests: Editor.new("", l) }
-    w.brief.set(EMPTY_BRIEF)
-    w.results.set("F6 prepares your first rep.")
-    w.output.set("No output yet.")
+    w.focus = .Results
     w.help.set(HELP)
     w.restart_clock()
     w
@@ -75,6 +75,14 @@ pub fn Workspace.editable(w: Workspace, pane: Pane) -> bool {
     !w.busy && !w.done() && w.session.is_some() && (pane == .Tests || (pane == .Code && w.default_pane() == .Code))
 }
 
+// Changing between results and output should keep the original pane as
+// the return destination, including when a mouse click changed the focus.
+pub fn Workspace.focus_pane(mut w: Workspace, pane: Pane) {
+    if pane == .Brief || pane == .Code || pane == .Tests { w.return_focus = pane }
+    if pane == .Output && w.detail != .Checks { w.checks() }
+    w.focus = pane
+}
+
 pub fn Workspace.time(mut w: Workspace, now: u64) {
     if w.session.is_some() && !w.busy && !w.done() {
         let until = std.num.min(now, w.last_input + 60 * SECOND)
@@ -84,29 +92,34 @@ pub fn Workspace.time(mut w: Workspace, now: u64) {
 }
 
 pub fn Workspace.checks(mut w: Workspace) {
+    // History temporarily occupies the only pane when preparation failed.
+    if w.session.is_none() && !w.preparation_error.is_empty() {
+        w.detail = .Failure
+        w.results.set(w.preparation_error)
+        return
+    }
     w.detail = .Checks
     if w.session is .Some(s) && w.result is .Some(r) {
-        let (summary, logs) = feedback(s, r, w.stale)
+        let (summary, logs) = feedback(s, r)
         w.results.set(summary)
         w.output.set(logs)
     } else {
-        w.results.set("F5 runs the checks. Keep coding with the problem in view.")
-        w.output.set("No output yet. Use print or console.log, then F5.")
+        w.results.set("")
+        w.output.set("")
     }
 }
 
 pub fn Workspace.edited(mut w: Workspace) {
-    if w.result.is_some() && !w.stale {
-        w.stale = true
-        w.checks()
-    }
-    w.status = "Edited · Ctrl+S save"
+    w.stale = w.result.is_some()
+    w.status = ""
 }
 
 pub fn Workspace.show_error(mut w: Workspace, e: Error) {
-    w.status = terminal.sanitize(e.message)
+    w.status = ""
+    if w.session.is_none() { w.preparation_error = e.message.clone() }
     w.detail = .Failure
-    w.results.set("Could not finish · ${e.message}\n\nF5 retries checks. F6 retries preparation. Esc saves.")
+    if w.focus == .Output { w.focus = .Results }
+    w.results.set(e.message)
 }
 
 pub fn Workspace.load(mut w: Workspace, s: Session) {
@@ -116,10 +129,10 @@ pub fn Workspace.load(mut w: Workspace, s: Session) {
     w.tests = Editor.new(s.attempt.tests, s.rep.language)
     w.active = s.attempt.active_seconds * SECOND
     w.session = .Some(s.clone())
-    w.focus = w.default_pane()
+    let pane = w.default_pane()
+    w.focus_pane(pane)
     w.target = w.focus
     w.brief.set(brief(s))
-    w.status = if launch.demo { "Preview · temporary history · no model calls" } else { "Ready · your draft saves automatically" }
     w.checks()
 }
 
@@ -129,7 +142,7 @@ pub fn Workspace.next(mut w: Workspace, mut db: bsqlite.Database) needs {
     if next_cached(mut db, w.launch.profile)? is .Some(s) {
         w.load(s)
     } else if w.launch.demo {
-        w.status = "Preview complete. Run spar init to start your own practice."
+        w.status = "Preview complete. Run spar init to start practising."
     } else {
         let launch = w.launch.clone()
         w = Workspace.new(launch)
@@ -163,13 +176,13 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
     let current = Session { rep: s.rep.clone(), attempt: move a }
     if action is .Hint {
         w.brief.set(brief(current))
-        w.status = "Hint ${current.attempt.hints} of ${current.rep.hints.len()} revealed"
+        w.status = ""
     }
     if action is .Reveal {
         w.results.set(solution(current))
         w.detail = .Reference
         w.focus = .Results
-        w.status = "Reference · Esc returns to editing"
+        w.status = ""
     }
     w.session = .Some(move current)
 }
@@ -180,7 +193,7 @@ pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outco
     match move outcome {
         .Prepared(_) => {
             if w.session.is_none() { w.next(mut db)? }
-            else { w.status = "One more validated rep ready." }
+            else { w.status = "Rep added to queue." }
         }
         .Graded(evaluation) => {
             let passed = evaluation.passed()
@@ -188,7 +201,8 @@ pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outco
             w.result = .Some(move evaluation)
             w.stale = false
             w.checks()
-            w.status = if passed { "Rep complete · F6 next" } else { "Checks finished · Alt+4 results · Alt+O output" }
+            if w.focus == .Output && w.output.source.is_empty() { w.focus = .Results }
+            w.status = ""
         }
         .Ready => w.status = "Runners ready"
     }

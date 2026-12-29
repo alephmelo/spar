@@ -30,19 +30,19 @@ test "all practice panes remain usable at the compact boundary and wide sizes" {
             draw(mut g, mut w)
             assert terminal.verify_invariants(g)
             let screen = screen_text(g)
-            for item in ["THE CACHE THAT NEVER FORGETS", "Brief", "Code", "Tests", "A cache entry",
-                "export function solve", "Write your own", "F5 run", "Ctrl+Q quit"] {
+            for item in ["The cache that never forgets", "Brief", "Code", "Tests", "Fix solve(value)",
+                "export function solve", "assert.deepEqual", "F5 Run", "Ctrl+Q Quit"] {
                 assert screen.contains(item)
             }
-            assert screen.contains("Results") || focus == .Output
-            assert screen.contains("Output") || (cols < 100 && focus != .Output)
-            assert !screen.contains("REFERENCE IMPLEMENTATION") && !screen.contains("HINT 1")
+            assert screen.contains("Results  Alt+4") == (focus == .Results)
+            assert screen.contains("› Output") == (focus == .Output)
+            assert !screen.contains("Reference tests") && !screen.contains("Hint 1")
             assert g.cursor_visible == (focus == .Code || focus == .Tests)
         }
     }
     let small = terminal.new_grid(40, 10)
     draw(mut small, mut w)
-    assert screen_text(small).contains("Spar needs a little more room")
+    assert screen_text(small).contains("68 × 22")
 }
 
 test "test writing starts in Tests with a read-only implementation" {
@@ -51,7 +51,7 @@ test "test writing starts in Tests with a read-only implementation" {
     assert w.focus == .Tests && !w.editable(.Code) && w.editable(.Tests)
     draw(mut g, mut w)
     let text = screen_text(g)
-    assert text.contains("read-only") && text.contains("assert.deepEqual")
+    assert text.contains("Read-only") && text.contains("assert.deepEqual")
 }
 
 test "active time excludes background work and pauses after a minute of inactivity" {
