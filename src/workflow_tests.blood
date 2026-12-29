@@ -77,6 +77,15 @@ priv fn see(mut p: TestTerminal, needle: str, seconds: u64 = 10) -> str needs {
         }
         require(left > 0 && n != 0, "Session closed before $needle")?
         p.screen.feed(bytes.view_of())
+        // Drain any remaining bytes of the same frame split across macOS PTY chunks.
+        loop {
+            bytes.clear()
+            let more = p.child.read_within(mut bytes, std.time.millis(10)) catch {
+                e => if e.kind == .TimedOut || e.kind == .WouldBlock { 0 } else { fail move e }
+            }
+            if more == 0 { break }
+            p.screen.feed(bytes.view_of())
+        }
     }
 }
 
@@ -382,5 +391,72 @@ test "onboarding uses defaults and demo keeps its edits and assistance out of th
         let .Some(profile) = active_profile(mut db)? else { assert false; return }
         assert profile.name == "Morning practice" && profile.interests[1] == "Testing"
         assert recent_reps(mut db, profile.name)?.is_empty()
+    }
+}
+
+@tag("cli")
+@timeout(ms: 60000)
+test "command palette, honest toasts, live find, and clickable chrome guide every action" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("spar-ux")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        init_python(root)?
+        let db = open_db(root)?
+        defer bsqlite.Database.close(move db)
+        let .Some(profile) = active_profile(mut db)? else { assert false; return }
+        admit(mut db, profile, bundled(.Python, .Debug), "rep-1")?
+        admit(mut db, profile, bundled(.Python, .Build), "rep-2")?
+        let t = open_tui(root, [])?
+        defer close_tui(move t)
+        let initial = see(mut t, "1 queued")?
+        assert initial.contains("Ctrl+K Commands") && initial.contains("Editing Code")
+
+        // F2 reveals hints with a clear toast, and reports when all hints are shown.
+        t.child.write_all(b"\x1bOQ")?
+        let h1 = see(mut t, "Hint 1 of 3 revealed at top of Brief")?
+        assert h1.contains("Hint 1 of 3")
+        t.child.write_all(b"\x1bOQ\x1bOQ\x1bOQ")?
+        let _ = see(mut t, "All 3 hints are already shown in Brief")?
+
+        // Ctrl+Z with empty undo stack and Ctrl+C with empty selection give calm toast feedback.
+        t.child.write_all(b"\x1a")?
+        let _ = see(mut t, "Nothing to undo.")?
+        t.child.write_all(b"\x03")?
+        let no_sel = see(mut t, "Select text first")?
+        assert !no_sel.contains("Error  Alt+4")
+
+        // Ctrl+K opens the fuzzy Command Palette; filter for Focus Tests and execute.
+        t.child.write_all(b"\x0b")?
+        let palette = see(mut t, "Type a command")?
+        assert palette.contains("Commands") && palette.contains("Run checks") && palette.contains("Esc Close")
+        t.child.write_all(b"focus tests\r")?
+        let _ = see(mut t, "› Tests")?
+
+        // Ctrl+F names the target pane and updates live match counts.
+        t.child.write_all(b"\x06missing")?
+        let find_bar = see(mut t, "No matches")?
+        assert find_bar.contains("Find in Tests")
+        t.child.write_all(b"\x1b")?
+        let _ = see(mut t, "F5 Run")?
+
+        // Click the Ctrl+K Commands chip in the footer to reopen the palette and jump to History.
+        let clicked = false
+        let footer = t.screen.rows() - 1
+        let line = t.screen.row_text(footer)
+        if (try line.find("Ctrl+K")) is .Ok(col) {
+            let x = std.text.str_width(line[0..col]) + 1
+            let y = footer + 1
+            t.child.write_all("\x1b[<0;$x;${y}M\x1b[<0;$x;${y}m")?
+            clicked = true
+        }
+        assert clicked
+        let _ = see(mut t, "Type a command")?
+        t.child.write_all(b"history\r")?
+        let hist = see(mut t, "Showing History in bottom pane")?
+        assert hist.contains("› History")
+        t.child.write_all(b"\x1b")?
+        let _ = see(mut t, "› Tests")?
+        quit_tui(mut t)?
     }
 }

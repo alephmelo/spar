@@ -1,0 +1,245 @@
+/// Shared command definitions, fuzzy command palette filtering (via `pkg/tui`),
+/// and click messages shared between keyboard shortcuts, the Ctrl+K palette,
+/// and clickable chrome buttons.
+namespace spar
+
+@derive(Copy, std.Eq)
+pub enum Command {
+    RunChecks
+    RevealHint
+    NextRep
+    ToggleSolution
+    ToggleHistory
+    ReplaceRep
+    PrepareRep
+    ExternalEditor
+    FocusBrief
+    BriefTop
+    FocusCode
+    FocusTests
+    FocusResults
+    ToggleOutput
+    FindInEditor
+    SaveDraft
+    ShowShortcuts
+    OpenPalette
+    ReturnFocus
+    CancelJob
+    Quit
+}
+
+@derive(Copy, std.Eq)
+pub enum UiClick {
+    None
+    RunCommand(Command)
+    FocusPane(Pane)
+    SelectPalette(u64)
+    ConfirmSolution
+    ReplaceWith(u8)
+    DismissModal
+}
+
+pub struct PaletteEntry {
+    pub command: Command
+    pub spec: tui.CommandSpec
+}
+
+priv fn entry(command: Command, move spec: tui.CommandSpec) -> PaletteEntry {
+    PaletteEntry { command, spec: move spec }
+}
+
+priv fn palette_entries(w: Workspace) -> Vec<PaletteEntry> {
+    let items: Vec<PaletteEntry> = []
+    if w.busy {
+        items.push(entry(.CancelJob, tui.CommandSpec { id: 1, title: "Cancel running job", hint: "Stop current check or preparation", shortcut: "Esc", group: "Practice" }))
+        items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 2, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "F10", group: "Help" }))
+        items.push(entry(.Quit, tui.CommandSpec { id: 3, title: "Save and quit", hint: "Exit Spar cleanly", shortcut: "Ctrl+Q", group: "Edit" }))
+        return move items
+    }
+    if w.session is .Some(s) {
+        if w.done() {
+            if !w.launch.demo {
+                let note = if w.queued > 0 { "${w.queued} queued" } else { "Generates next rep if queue is empty" }
+                items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Next exercise", hint: move note, shortcut: "F6", group: "Practice" }))
+            }
+        } else {
+            items.push(entry(.RunChecks, tui.CommandSpec { id: 1, title: "Run checks", hint: "Grade Code and Tests in container", shortcut: "F5 / Ctrl+R", group: "Practice" }))
+            let left = remaining(s.rep.hints.len(), s.attempt.hints)
+            let hint_note = if left > 0 { "$left of ${s.rep.hints.len()} left · shown at top of Brief" }
+                else { "All ${s.rep.hints.len()} hints already shown in Brief" }
+            items.push(entry(.RevealHint, tui.CommandSpec { id: 2, title: "Reveal next hint", hint: move hint_note, shortcut: "F2", group: "Practice" }))
+        }
+        let sol_label = if w.detail == .Reference { "Back to check results" } else { "Show solution" }
+        let sol_note = if s.attempt.viewed_solution || w.done() { "Reference code, tests, and explanation" }
+            else { "Counts as assisted practice" }
+        items.push(entry(.ToggleSolution, tui.CommandSpec { id: 3, title: move sol_label, hint: move sol_note, shortcut: "F4", group: "Practice" }))
+        let hist_label = if w.detail == .History { "Close history" } else { "Practice history" }
+        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 4, title: move hist_label, hint: "Recent attempts in this profile", shortcut: "F7 / Alt+5", group: "Practice" }))
+        if !w.done() {
+            items.push(entry(.ExternalEditor, tui.CommandSpec { id: 5, title: "Open in external editor", hint: "Edit focused file in $$VISUAL / $$EDITOR", shortcut: "F3", group: "Edit" }))
+            items.push(entry(.ReplaceRep, tui.CommandSpec { id: 6, title: "Replace exercise", hint: "Skip and record feedback for next rep", shortcut: "F8", group: "Practice" }))
+        }
+        if !w.launch.demo {
+            let qnote = if w.queued > 0 { "${w.queued} queued (max 5) · uses Codex allowance" }
+                else { "Queue one rep in background · uses Codex allowance" }
+            items.push(entry(.PrepareRep, tui.CommandSpec { id: 7, title: "Queue new rep (Codex)", hint: move qnote, shortcut: "F9", group: "Practice" }))
+        }
+        items.push(entry(.SaveDraft, tui.CommandSpec { id: 8, title: "Save draft", hint: "Persist Code and Tests now", shortcut: "Ctrl+S", group: "Edit" }))
+        let find_target = if w.focus == .Tests { "Tests" } else { "Code" }
+        items.push(entry(.FindInEditor, tui.CommandSpec { id: 9, title: "Find in $find_target", hint: "Search text in the active editor", shortcut: "Ctrl+F", group: "Edit" }))
+        let out_label = if w.focus == .Output { "Show Results" } else { "Show Output" }
+        let out_note = if w.output.source.is_empty() { "Switch between check verdicts and diagnostics" }
+            else { "Inspect diagnostics, tracebacks, and stdout" }
+        items.push(entry(.ToggleOutput, tui.CommandSpec { id: 10, title: move out_label, hint: move out_note, shortcut: "Alt+O / Ctrl+O", group: "Navigate" }))
+        items.push(entry(.FocusBrief, tui.CommandSpec { id: 11, title: "Focus Brief", hint: "Read specification, examples, and hints", shortcut: "Alt+1", group: "Navigate" }))
+        items.push(entry(.BriefTop, tui.CommandSpec { id: 12, title: "Scroll Brief to top", hint: "Jump to top of Brief and latest hint", shortcut: "F1", group: "Navigate" }))
+        items.push(entry(.FocusCode, tui.CommandSpec { id: 13, title: "Focus Code", hint: if s.rep.mode == .Test { "Read-only in Test mode" } else { "Edit solution code" }, shortcut: "Alt+2", group: "Navigate" }))
+        items.push(entry(.FocusTests, tui.CommandSpec { id: 14, title: "Focus Tests", hint: "Edit learner assertions", shortcut: "Alt+3", group: "Navigate" }))
+        items.push(entry(.FocusResults, tui.CommandSpec { id: 15, title: "Focus Results", hint: "Inspect check verdicts", shortcut: "Alt+4", group: "Navigate" }))
+    } else {
+        items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Retry preparation", hint: "Open queued rep or prepare a new one", shortcut: "F6", group: "Practice" }))
+        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 2, title: "Practice history", hint: "Recent attempts in this profile", shortcut: "F7 / Alt+5", group: "Practice" }))
+    }
+    items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 16, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "F10", group: "Help" }))
+    items.push(entry(.Quit, tui.CommandSpec { id: 17, title: "Save and quit", hint: "Save draft and exit Spar", shortcut: "Ctrl+Q", group: "Edit" }))
+    move items
+}
+
+priv fn filtered_palette(w: Workspace) -> Vec<PaletteEntry> {
+    let all = palette_entries(w)
+    let specs: Vec<tui.CommandSpec> = []
+    for item in all { specs.push(item.spec.clone()) }
+    let matches: Vec<u64> = []
+    tui.filter_commands(specs, w.palette_query, mut matches)
+    let out: Vec<PaletteEntry> = []
+    for idx in matches { out.push(all[idx].clone()) }
+    out
+}
+
+priv fn execute_command(mut w: Workspace, mut db: bsqlite.Database, cmd: Command) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Random
+} fails { Error } {
+    w.modal = .None
+    if cmd == .Quit {
+        w.save(mut db, .Draft)?
+        w.request = .Quit
+        return
+    }
+    if cmd == .CancelJob {
+        if w.busy { w.request = .Cancel; w.notify(.Warn, "Cancelling…") }
+        return
+    }
+    if cmd == .ShowShortcuts {
+        w.modal = .Help
+        return
+    }
+    if cmd == .OpenPalette {
+        w.palette_query = ""
+        w.palette_index = 0
+        w.modal = .Palette
+        return
+    }
+    if cmd == .ReturnFocus {
+        if w.detail != .Checks { w.checks() }
+        if w.session.is_some() { w.focus = w.return_focus }
+        w.clear_status()
+        return
+    }
+    if w.busy { return }
+    if cmd == .ToggleHistory {
+        if w.detail == .History {
+            w.checks()
+            if w.session.is_some() { w.focus = w.return_focus }
+            w.clear_status()
+        } else {
+            let name = w.launch.profile.name
+            w.results.set(describe_history(history(mut db, name)?, false).trim_end())
+            w.focus = .Results
+            w.detail = .History
+            w.notify(.Info, "Showing History in bottom pane — Esc to return.")
+        }
+        return
+    }
+    if w.session.is_none() {
+        if cmd == .NextRep || cmd == .PrepareRep { w.next(mut db)? }
+        return
+    }
+    match cmd {
+        .RunChecks => {
+            if !w.done() {
+                w.save(mut db, .Draft)?
+                w.request = .Assess
+            }
+        }
+        .RevealHint => {
+            if !w.done() { w.save(mut db, .Hint)? }
+        }
+        .NextRep => {
+            if w.done() { w.next(mut db)? }
+            else { w.notify(.Info, "Pass checks (F5) or replace this rep (F8) before starting the next.") }
+        }
+        .ToggleSolution => {
+            if w.detail == .Reference {
+                w.checks()
+                w.focus = w.return_focus
+                w.clear_status()
+            } else if w.session is .Some(s) && (s.attempt.viewed_solution || w.done()) {
+                w.save(mut db, .Reveal)?
+            } else {
+                w.modal = .Solution
+            }
+        }
+        .ReplaceRep => {
+            if !w.done() { w.modal = .Replace }
+        }
+        .PrepareRep => {
+            if w.launch.demo { w.notify(.Info, "Preview includes one rep.") }
+            else { w.request = .Prepare }
+        }
+        .ExternalEditor => {
+            if !w.done() {
+                w.save(mut db, .Draft)?
+                w.request = .External
+            }
+        }
+        .FocusBrief => w.focus_pane(.Brief)
+        .BriefTop => {
+            w.focus_pane(.Brief)
+            w.brief.top = 0
+            w.notify(.Info, "Jumped to top of Brief.")
+        }
+        .FocusCode => {
+            w.focus_pane(.Code)
+            if w.session is .Some(s) && s.rep.mode == .Test {
+                w.notify(.Info, "Viewing Code (read-only in Test mode).")
+            }
+        }
+        .FocusTests => w.focus_pane(.Tests)
+        .FocusResults => {
+            w.focus_pane(.Results)
+            if w.detail == .Checks && w.result.is_none() {
+                w.notify(.Info, "No checks run yet — press F5 or Ctrl+R to run.")
+            }
+        }
+        .ToggleOutput => {
+            let pane = if w.focus == .Output { Pane.Results } else { Pane.Output }
+            w.focus_pane(pane)
+            if pane == .Output && w.output.source.is_empty() {
+                w.notify(.Info, "No captured output from the last run.")
+            }
+        }
+        .FindInEditor => {
+            let pane = if w.focus == .Tests { Pane.Tests } else { Pane.Code }
+            w.target = pane
+            w.focus_pane(pane)
+            w.search = ""
+            w.clear_status()
+            w.modal = .Find
+        }
+        .SaveDraft => {
+            w.save(mut db, .Draft)?
+            w.notify(.Ok, if w.launch.demo { "Saved for this preview." } else { "Saved." })
+        }
+        _ => {}
+    }
+}

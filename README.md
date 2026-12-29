@@ -31,8 +31,8 @@ Use a terminal with at least 68 columns and 22 rows.
 ./spar demo --language python
 ```
 
-For TypeScript, run `./spar demo`. Press `F10` for shortcuts or `Control+Q`
-to quit. The demo discards changes on exit.
+For TypeScript, run `./spar demo`. Press `Control+K` for the command palette,
+`F10` for shortcuts, or `Control+Q` to quit. The demo discards changes on exit.
 
 ## Set up the runtime
 
@@ -69,8 +69,8 @@ You need a container runtime to prepare exercises and run checks.
    | Debug | Fix the bug and add a test that fails on the original code. |
    | Test | Write tests that pass on the read-only code and catch each hidden bug. |
 
-3. Press `F5` to run checks. To inspect the output, press `Alt+O`.
-4. After you pass, press `F6` to start the next exercise.
+3. Press `F5` (or `Control+R`) to run checks. To inspect the output, press `Alt+O` or `Control+O`.
+4. After you pass, press `F6` to start the next exercise. Press `Control+K` at any time to search commands.
 
 Press `Control+Q` to save and quit. Run `./spar` to resume a draft or open a
 queued exercise. If neither is available, Spar tries to generate an exercise.

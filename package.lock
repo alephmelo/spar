@@ -19,6 +19,14 @@ Lock {
       caps: [.Clock, .Fs, .Stdio]
     }
     LockedDep {
+      name: "fuzzy"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:4f04dc54936f5cfa4cd8318efa6575c253a55073b35cd846c8ceb3b8e7cbd1d2"
+      path: "pkg/fuzzy"
+    }
+    LockedDep {
       name: "pty"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -47,6 +55,18 @@ Lock {
       hash: "blake3:d959362455142324c9a6667481a05cdb3588cc1576ddc04952ad7448356059a6"
       path: "pkg/terminal"
       deps: ["ansi", "ui.tokens"]
+      caps: [.Env]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "tui"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:b727c1de7b928e8eb087d335f98d391e5b504247732ba92b9e78fa839674b976"
+      path: "pkg/tui"
+      deps: ["fuzzy", "terminal", "ui.doc", "ui.tokens"]
       caps: [.Env]
       allow_ffi: true
     }

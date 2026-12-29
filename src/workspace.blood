@@ -8,7 +8,7 @@ pub fn Pane.next(p: Pane) -> Pane {
 }
 
 @derive(Copy, std.Eq)
-pub enum Modal { None, Help, Find, Solution, Replace }
+pub enum Modal { None, Help, Find, Solution, Replace, Palette }
 
 @derive(Copy, std.Eq)
 pub enum UiAction { None, Prepare, Assess, External, Cancel, Quit }
@@ -26,7 +26,6 @@ pub struct Workspace {
     pub brief: Article = Article {}
     pub results: Article = Article {}
     pub output: Article = Article {}
-    pub help: Article = Article {}
     pub layout: Layout = Layout {}
     pub focus: Pane = .Code
     pub return_focus: Pane = .Code
@@ -34,7 +33,15 @@ pub struct Workspace {
     pub detail: Detail = .Checks
     pub search: str = ""
     pub target: Pane = .Code
+    pub palette_query: str = ""
+    pub palette_index: u64 = 0
     pub status: str = ""
+    pub toast_kind: tui.kit.ToastKind = .Info
+    pub queued: u64 = 0
+    pub hovered: tui.Id = tui.Id.none()
+    pub ui_view: tui.View<UiClick>
+    pub ui_laid: tui.engine.Laid
+    pub ui_scratch: tui.engine.PaintScratch
     pub preparation_error: str = ""
     pub result: Option<Evaluation> = .None
     pub stale: bool = false
@@ -50,11 +57,28 @@ priv const SECOND: u64 = 1_000_000_000
 
 pub fn Workspace.new(launch: Launch) -> Workspace {
     let l = launch.profile.language
-    let w = Workspace { launch: launch.clone(), code: Editor.new("", l), tests: Editor.new("", l) }
+    let theme = tui.Theme.dark(std.sys.ColorDepth.Truecolor)
+    let w = Workspace {
+        launch: launch.clone(),
+        code: Editor.new("", l),
+        tests: Editor.new("", l),
+        ui_view: tui.View.new<UiClick>(128, 80, 24, theme),
+        ui_laid: tui.engine.Laid.new(128),
+        ui_scratch: tui.engine.PaintScratch.new(),
+    }
     w.focus = .Results
-    w.help.set(HELP)
     w.restart_clock()
     w
+}
+
+pub fn Workspace.notify(mut w: Workspace, kind: tui.kit.ToastKind, msg: str) {
+    w.toast_kind = kind
+    w.status = msg.clone()
+}
+
+pub fn Workspace.clear_status(mut w: Workspace) {
+    w.status = ""
+    w.toast_kind = .Info
 }
 
 pub fn Workspace.restart_clock(mut w: Workspace) {
@@ -111,12 +135,16 @@ pub fn Workspace.checks(mut w: Workspace) {
 
 pub fn Workspace.edited(mut w: Workspace) {
     w.stale = w.result.is_some()
-    w.status = ""
+    w.clear_status()
 }
 
 pub fn Workspace.show_error(mut w: Workspace, e: Error) {
-    w.status = ""
-    if w.session.is_none() { w.preparation_error = e.message.clone() }
+    if w.session.is_none() {
+        w.preparation_error = e.message.clone()
+        w.clear_status()
+    } else {
+        w.notify(.Danger, "Action failed — see Error pane above (Esc to clear).")
+    }
     w.detail = .Failure
     if w.focus == .Output { w.focus = .Results }
     w.results.set(e.message)
@@ -124,7 +152,9 @@ pub fn Workspace.show_error(mut w: Workspace, e: Error) {
 
 pub fn Workspace.load(mut w: Workspace, s: Session) {
     let launch = w.launch.clone()
+    let queued = w.queued
     w = Workspace.new(launch)
+    w.queued = queued
     w.code = Editor.new(s.attempt.code, s.rep.language)
     w.tests = Editor.new(s.attempt.tests, s.rep.language)
     w.active = s.attempt.active_seconds * SECOND
@@ -136,16 +166,23 @@ pub fn Workspace.load(mut w: Workspace, s: Session) {
     w.checks()
 }
 
+pub fn Workspace.refresh_queue(mut w: Workspace, mut db: bsqlite.Database) needs { std.sys.Fs } fails { Error } {
+    if w.launch.demo { w.queued = 0; return }
+    w.queued = queue(mut db, w.launch.profile.name)?.len()
+}
+
 pub fn Workspace.next(mut w: Workspace, mut db: bsqlite.Database) needs {
     std.sys.Random, std.sys.Fs, std.sys.Clock
 } fails { Error } {
     if next_cached(mut db, w.launch.profile, w.launch.difficulty)? is .Some(s) {
+        w.refresh_queue(mut db)?
         w.load(s)
     } else if w.launch.demo {
-        w.status = "Preview complete. Run spar init to start practising."
+        w.notify(.Info, "Preview complete. Run spar init to start practising.")
     } else {
         let launch = w.launch.clone()
         w = Workspace.new(launch)
+        w.queued = 0
         w.request = .Prepare
     }
 }
@@ -156,6 +193,7 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
     std.sys.Fs, std.sys.Clock
 } fails { Error } {
     let .Some(s) = w.session else { return }
+    let prev_hints = s.attempt.hints
     let a = s.attempt.clone()
     a.code = w.code.doc.to_str()
     a.tests = w.tests.doc.to_str()
@@ -173,16 +211,22 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
     w.code.saved = a.code.clone()
     w.tests.saved = a.tests.clone()
     w.last_save = std.perf.now_ns()
+    let total_hints = s.rep.hints.len()
+    let shown_hints = a.hints
     let current = Session { rep: s.rep.clone(), attempt: move a }
     if action is .Hint {
         w.brief.set(brief(current))
-        w.status = ""
+        if shown_hints > prev_hints {
+            w.notify(.Warn, "Hint $shown_hints of $total_hints revealed at top of Brief (Alt+1 to read).")
+        } else {
+            w.notify(.Info, "All $total_hints hints are already shown in Brief.")
+        }
     }
     if action is .Reveal {
         w.results.set(solution(current))
         w.detail = .Reference
         w.focus = .Results
-        w.status = ""
+        w.notify(.Warn, "Showing Solution in bottom pane — Esc to return.")
     }
     w.session = .Some(move current)
 }
@@ -192,18 +236,29 @@ pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outco
 } fails { Error } {
     match move outcome {
         .Prepared(_) => {
+            w.refresh_queue(mut db)?
             if w.session.is_none() { w.next(mut db)? }
-            else { w.status = "Rep added to queue." }
+            else { w.notify(.Ok, "Rep added to queue (${w.queued} ready).") }
         }
         .Graded(evaluation) => {
             let passed = evaluation.passed()
+            let ok_count: u64 = 0
+            for c in evaluation.checks { if c.status == "passed" { ok_count += 1 } }
+            let total = evaluation.checks.len()
             if passed { w.save(mut db, .Passed)? }
             w.result = .Some(move evaluation)
             w.stale = false
             w.checks()
             if w.focus == .Output && w.output.source.is_empty() { w.focus = .Results }
-            w.status = ""
+            if passed {
+                let next_hint = if w.launch.demo { "Preview complete." } else { "Press F6 for next rep." }
+                w.notify(.Ok, "Passed all $total/$total checks — $next_hint")
+            } else {
+                let failed = total - ok_count
+                let detail = if w.output.source.is_empty() { "in Results" } else { "in Results · see Output" }
+                w.notify(.Danger, "$ok_count/$total passed · $failed failed $detail")
+            }
         }
-        .Ready => w.status = "Runners ready"
+        .Ready => w.notify(.Ok, "Runners ready.")
     }
 }

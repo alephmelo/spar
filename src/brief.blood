@@ -1,24 +1,22 @@
 namespace spar
 
 priv const HELP: str = r#"Practice
-F5             Run checks             F2        Hint
-F6             Next rep or retry      F4        Solution
-F7 / Alt+5     History                F8        Replace
-F9             Prepare a rep with Codex
+F5 / Ctrl+R   Run checks            Ctrl+K/P  Command palette
+F2            Hint (top of Brief)   F6        Next rep / retry
+F4            Solution              F7/Alt+5  History
+F8            Replace rep           F9        Queue rep (Codex)
 
 Navigation
-Alt+1…4        Brief, Code, Tests, Results
-Alt+O          Output / Results       F1        Brief start
-Alt+↑/↓        Scroll brief           Shift+Tab Next pane
-Alt+PgUp/Dn    Page through brief     Esc       Back / cancel
-Click / drag   Cursor / selection     Wheel     Scroll pane
+Alt+1…4       Brief, Code, Tests, Results
+Alt+O/Ctrl+O  Output / Results      F1        Brief start
+Alt+↑/↓/PgUp  Scroll brief          Shift+Tab Next pane
+Click / wheel Focus, buttons, drag  Esc       Back / cancel
 
 Editing
-Ctrl+F/G       Find / next match      F3        Editor
-Ctrl+Z/Y       Undo / redo            Ctrl+S    Save
-Ctrl+C/X/V     Copy / cut / paste     Ctrl+Q    Save and quit
-Shift+arrows   Select text            Ctrl+A    Select all
-Tab / Enter    Indent / newline with automatic indentation"#
+Ctrl+F / G    Find / next match     F3        External editor
+Ctrl+Z / Y    Undo / redo           Ctrl+S    Save draft
+Ctrl+C/X/V    Copy / cut / paste    Ctrl+A    Select all
+Tab / Enter   Indent / newline      Ctrl+Q    Save and quit"#
 
 priv fn brief(s: Session) -> str {
     let r = s.rep

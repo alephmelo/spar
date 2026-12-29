@@ -29,6 +29,7 @@ test "all practice panes remain usable at the compact boundary and wide sizes" {
             w.focus = focus
             draw(mut g, mut w)
             assert terminal.verify_invariants(g)
+            assert tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
             let screen = screen_text(g)
             for item in ["The cache that never forgets", "Brief", "Code", "Tests", "Fix solve(value)",
                 "export function solve", "assert.deepEqual", "F5 Run", "Ctrl+Q Quit"] {
@@ -46,8 +47,63 @@ test "all practice panes remain usable at the compact boundary and wide sizes" {
     let compact = terminal.new_grid(68, 22)
     w.modal = .Replace
     draw(mut compact, mut w)
+    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
     let replace_screen = screen_text(compact)
     assert replace_screen.contains("1 Too large") && replace_screen.contains("4 Too easy") && replace_screen.contains("Esc Cancel")
+    w.modal = .Help
+    draw(mut compact, mut w)
+    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    w.modal = .Solution
+    draw(mut compact, mut w)
+    assert terminal.verify_invariants(compact) && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+}
+
+test "command palette fuzzy-filters commands, renders cleanly, and routes clicks" {
+    let w = fixture(.Debug)
+    w.launch.demo = false
+    w.queued = 2
+    let wide = terminal.new_grid(100, 28)
+    draw(mut wide, mut w)
+    assert terminal.verify_invariants(wide)
+    let base_text = screen_text(wide)
+    assert base_text.contains("2 queued") && base_text.contains("Ctrl+K Commands") && base_text.contains("Editing Code")
+    // Clicking the Ctrl+K Commands chip in the footer dispatches OpenPalette.
+    let footer_row = wide.rows - 1
+    let footer_line = ""
+    for x in 0..wide.cols { footer_line.push(terminal.cell_text(wide, x, footer_row)) }
+    let cmd_col = footer_line.find("Ctrl+K")?
+    assert hit_click(w.ui_view, w.ui_laid, cmd_col, footer_row) == .RunCommand(.OpenPalette)
+
+    // Open Command Palette and fuzzy-filter.
+    w.modal = .Palette
+    w.palette_query = ""
+    draw(mut wide, mut w)
+    assert terminal.verify_invariants(wide) && wide.cursor_visible && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    let pal = screen_text(wide)
+    assert pal.contains("Commands") && pal.contains("Run checks") && pal.contains("Reveal next hint")
+    // Clicking outside the centered overlay dispatches DismissModal via backdrop.
+    assert hit_click(w.ui_view, w.ui_laid, 0, 0) == .DismissModal
+
+    w.palette_query = "out"
+    let filtered = filtered_palette(w)
+    assert !filtered.is_empty() && filtered[0].command == .ToggleOutput
+    draw(mut wide, mut w)
+    assert screen_text(wide).contains("Show Output")
+
+    w.palette_query = "zzz-none"
+    let compact = terminal.new_grid(68, 22)
+    draw(mut compact, mut w)
+    assert terminal.verify_invariants(compact) && screen_text(compact).contains("No matching commands.")
+
+    // Find bar names the target editor and renders cleanly at 68x22.
+    w.modal = .Find
+    w.target = .Code
+    w.search = "entries"
+    live_find_status(mut w)
+    draw(mut compact, mut w)
+    let find_text = screen_text(compact)
+    assert terminal.verify_invariants(compact) && compact.cursor_visible && tui.lint_layout(w.ui_view.decl, w.ui_laid).is_empty()
+    assert find_text.contains("Find in Code") && find_text.contains("1 match")
 }
 
 test "test writing starts in Tests with a read-only implementation" {

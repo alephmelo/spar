@@ -81,7 +81,7 @@ priv fn external_editor(mut w: Workspace, mut db: bsqlite.Database) needs {
     }
     if changed { w.edited() }
     w.save(mut db, .Draft)?
-    w.status = "External changes loaded and saved."
+    w.notify(.Ok, "External changes loaded and saved.")
 }
 
 priv fn clipboard_command(read: bool) -> std.sys.Command needs { std.sys.Env } {

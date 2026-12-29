@@ -53,8 +53,10 @@ to new exercises. Run `./spar topics` to list topics and minimum durations.
 
 ## Editor
 
-The `›` marker indicates focus. At 100 columns or wider, **Brief** appears
-beside the editors. On narrower terminals, it appears above them.
+The `›` marker and accent left rail indicate the focused pane. At 100 columns
+or wider, **Brief** appears beside the editors. On narrower terminals, it
+appears above them. Press `Control+K` (or click footer actions) to search and
+run commands without memorizing function keys.
 
 Implement `solve(value)` as a synchronous function with JSON-compatible input
 and output. In **Tests**, Python provides `solve`. TypeScript provides `solve`
@@ -70,9 +72,10 @@ last version you checked.
 
 | Key | Action |
 | --- | --- |
-| `F5` | Run checks on a snapshot of both files. |
+| `Control+K` or `Control+P` | Open the fuzzy command palette. |
+| `F5` or `Control+R` | Run checks on a snapshot of both files. |
 | `F6` | Start the next exercise after a pass or retry preparation. |
-| `F2` | Reveal the next hint in **Brief**. |
+| `F2` | Reveal the next hint at the top of **Brief**. |
 | `F3` | Open the file in `$VISUAL`, `$EDITOR`, or `vi`, in that order. |
 | `F4` | Show the solution and reference tests. Confirm the first reveal during an attempt. |
 | `F7` or `Alt+5` | Show practice history. |
@@ -88,7 +91,7 @@ last version you checked.
 | Key | Action |
 | --- | --- |
 | `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4` | Focus **Brief**, **Code**, **Tests**, or **Results**, respectively. |
-| `Alt+O` | Switch between **Output** and **Results**. |
+| `Alt+O` or `Control+O` | Switch between **Output** and **Results**. |
 | `Shift+Tab` | Focus the next pane. |
 | `F1` | Go to the start of **Brief**. |
 | `Alt+Up Arrow` or `Alt+Down Arrow` | Scroll **Brief** without moving the editor cursor. |

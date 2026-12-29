@@ -1,27 +1,56 @@
+/// Renders Spar using Anomaly's `pkg/tui` declarative chrome, OKLCH theme
+/// tokens, dimmed-backdrop overlays, and clipped syntax-highlighted editors.
 namespace spar
 
-priv fn gray(c: u8) -> terminal.Color { .Rgb { r: c, g: c, b: c } }
-
-priv fn ink(c: u8) -> terminal.Style {
-    terminal.Style { fg: gray(c), bg: gray(0), attr: terminal.ATTR_NONE }
+priv fn default_look() -> terminal.Look {
+    terminal.Look { theme: ui.tokens.Theme.Dark, depth: std.sys.ColorDepth.Truecolor }
 }
 
-priv fn bold(c: u8) -> terminal.Style {
-    terminal.Style { fg: gray(c), bg: gray(0), attr: terminal.ATTR_BOLD }
+priv fn pen_style(pen: tui.InkPen, bg: ui.tokens.PackedColor, extra: u16 = 0) -> terminal.Style {
+    tui.to_term_style(pen.foreground, bg, pen.attributes | extra)
 }
 
-priv fn selected() -> terminal.Style {
-    terminal.Style { fg: gray(0), bg: gray(223), attr: terminal.ATTR_NONE }
+priv fn toast_pen(kind: tui.kit.ToastKind, th: tui.Theme) -> tui.InkPen {
+    match kind {
+        .Info => th.link
+        .Ok => th.ok
+        .Warn => th.warn
+        .Danger => th.danger
+    }
 }
 
-priv fn syntax_style(t: syntax.Tone) -> terminal.Style {
+priv fn toast_icon(kind: tui.kit.ToastKind) -> str {
+    match kind {
+        .Info => "·"
+        .Ok => "✓"
+        .Warn => "!"
+        .Danger => "×"
+    }
+}
+
+priv fn selected_style(th: tui.Theme) -> terminal.Style {
+    if th.depth == .Mono || th.depth == .C16 {
+        return terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_REVERSE }
+    }
+    tui.to_term_style(th.sunken, th.link.foreground, ui.tokens.ATTR_BOLD)
+}
+
+priv fn search_match_style(th: tui.Theme) -> terminal.Style {
+    if th.depth == .Mono || th.depth == .C16 {
+        return terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_UNDERLINE }
+    }
+    tui.to_term_style(th.warn.foreground, th.overlay, ui.tokens.ATTR_BOLD | ui.tokens.ATTR_UNDERLINE)
+}
+
+priv fn syntax_style(t: syntax.Tone, th: tui.Theme, bg: ui.tokens.PackedColor) -> terminal.Style {
     match t {
-        .Keyword | .Info => bold(255)
-        .Function | .Constant | .Type | .Number => ink(253)
-        .StringLit => ink(202)
-        .Punctuation | .Operator => ink(174)
-        .Comment => terminal.Style { fg: gray(170), bg: gray(0), attr: terminal.ATTR_ITALIC }
-        _ => ink(227)
+        .Keyword | .Info => pen_style(th.link, bg, ui.tokens.ATTR_BOLD)
+        .Function | .Type => pen_style(th.link, bg)
+        .StringLit => pen_style(th.ok, bg)
+        .Constant | .Number => pen_style(th.warn, bg)
+        .Punctuation | .Operator => pen_style(th.quiet, bg)
+        .Comment => pen_style(th.quiet, bg, ui.tokens.ATTR_ITALIC)
+        _ => pen_style(th.text, bg)
     }
 }
 
@@ -34,26 +63,44 @@ priv fn right_label(mut g: terminal.Grid, right: u64, y: u64, width: u64, text: 
     label(mut g, remaining(right, len), y, len, text, style)
 }
 
-// A single heading separates panes. The marker keeps focus visible even
-// when a terminal maps the two shades of gray to the same color.
-priv fn pane_heading(mut g: terminal.Grid, a: ui.tokens.Area, title: str, key: str, info: str, focus: bool) {
+priv fn focus_rail(mut g: terminal.Grid, a: ui.tokens.Area, th: tui.Theme) {
+    if a.x == 0 || a.h <= 2 { return }
+    let x = a.x.to_u64() - 1
+    let rail = tui.to_term_style(th.accent.foreground, th.base, 0)
+    for y in (a.y.to_u64() + 1)..(a.bottom() - 1) {
+        let _ = terminal.put_str_clipped(mut g, x, y, 1, "▎", rail)
+    }
+}
+
+// Focused panes carry an Accent left rail, bold title, and Accent rule so
+// destination focus is unmistakable without adding chrome columns.
+priv fn pane_heading(mut g: terminal.Grid, a: ui.tokens.Area, title: str, key: str, info: str,
+    focus: bool, th: tui.Theme, bg: ui.tokens.PackedColor, title_pen: tui.InkPen, info_pen: tui.InkPen) {
     let x = a.x.to_u64()
     let y = a.y.to_u64()
     let end = a.right() - 1
-    if focus { label(mut g, x - 1, y, 1, "›", bold(255)) }
-    let at = terminal.put_str_clipped(mut g, x + 1, y, end - x - 1, title, bold(if focus { 255 } else { 212 }))
+    if focus && x > 0 {
+        label(mut g, x - 1, y, 1, "›", pen_style(th.accent, th.base, ui.tokens.ATTR_BOLD))
+        focus_rail(mut g, a, th)
+    }
+    let at = terminal.put_str_clipped(mut g, x + 1, y, end - x - 1, title,
+        pen_style(title_pen, bg, if focus { ui.tokens.ATTR_BOLD } else { 0 }))
     if !key.is_empty() && end >= at + 4 + std.text.str_width(key) + std.text.str_width(info) {
-        at = terminal.put_str_clipped(mut g, at + 2, y, remaining(end, at + 2), key, ink(159))
+        at = terminal.put_str_clipped(mut g, at + 2, y, remaining(end, at + 2), key, pen_style(th.faint, bg))
     }
     let length = std.num.min(std.text.str_width(info), remaining(end, at + 2))
     let rule = remaining(end, at + length + (if length > 0 { 4 } else { 2 }))
-    if rule > 1 { terminal.hline(mut g, at + 2, y, rule, .Rounded, ink(if focus { 166 } else { 83 })) }
-    if length > 0 { right_label(mut g, end, y, length, info, ink(191)) }
+    let rule_fg = if focus { th.accent.foreground } else { th.border }
+    if rule > 1 { terminal.hline(mut g, at + 2, y, rule, .Rounded, tui.to_term_style(rule_fg, bg, 0)) }
+    if length > 0 { right_label(mut g, end, y, length, info, pen_style(info_pen, bg)) }
 }
 
 priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, lang: Language,
-    title: str, key: str, info: str, focus: bool, markup: bool, empty: str = "") {
+    title: str, key: str, info: str, focus: bool, markup: bool, th: tui.Theme,
+    title_pen: tui.InkPen, info_pen: tui.InkPen, semantic_checks: bool = false, empty: str = "") {
     if a.is_empty() { return }
+    let bg = if focus { th.base } else { th.sunken }
+    terminal.clear_rect(mut g, a, pen_style(th.text, bg))
     let inner = a.inset(1, 1)
     let height = inner.h.to_u64()
     doc.layout(inner.w.to_u64(), lang, markup)
@@ -65,23 +112,56 @@ priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, 
         if !meta.is_empty() { meta.push("   ") }
         meta.push("${doc.top + 1}–$end/$total")
     }
-    pane_heading(mut g, a, title, key, meta, focus)
+    pane_heading(mut g, a, title, key, meta, focus, th, bg, title_pen, info_pen)
     if doc.source.is_empty() {
-        label(mut g, inner.x.to_u64(), inner.y.to_u64(), inner.w.to_u64(), empty, ink(172))
+        label(mut g, inner.x.to_u64(), inner.y.to_u64(), inner.w.to_u64(), empty, pen_style(th.quiet, bg))
         return
     }
     for i in doc.top..end {
         let x = inner.x.to_u64()
         let y = inner.y.to_u64() + i - doc.top
+        let row_bg = bg
+        let first_text = if doc.rows[i].pieces.is_empty() { "" } else { doc.rows[i].pieces[0].text }
+        let is_hint_heading = markup && first_text.starts_with("Hint ")
+        if is_hint_heading {
+            row_bg = th.raised
+            terminal.clear_rect(mut g, rect(inner.x.to_u64(), y, inner.w.to_u64(), 1), pen_style(th.warn, row_bg))
+        }
         for part in doc.rows[i].pieces {
-            x = terminal.put_str_clipped(mut g, x, y, remaining(inner.right(), x), part.text, syntax_style(part.tone))
+            let st = if is_hint_heading {
+                pen_style(th.warn, row_bg, ui.tokens.ATTR_BOLD)
+            } else if semantic_checks {
+                if part.text.starts_with("✓") { pen_style(th.ok, row_bg, ui.tokens.ATTR_BOLD) }
+                else if part.text.starts_with("×") || part.text.starts_with("!") { pen_style(th.danger, row_bg, ui.tokens.ATTR_BOLD) }
+                else if part.text.starts_with("   ") { pen_style(th.quiet, row_bg) }
+                else { pen_style(th.text, row_bg) }
+            } else {
+                syntax_style(part.tone, th, row_bg)
+            }
+            x = terminal.put_str_clipped(mut g, x, y, remaining(inner.right(), x), part.text, st)
         }
     }
 }
 
-// Split syntax runs only at selection boundaries. The same byte positions
-// drive drawing, hit-testing, wrapping, and the terminal cursor.
-priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y: u64, right: u64) {
+// Find the next occurrence of `query` intersecting `[at, limit)`.
+priv fn next_match_range(s: str, query: str, at: u64, limit: u64) -> Option<(u64, u64)> {
+    if query.is_empty() || at >= limit { return .None }
+    let search_from = remaining(at, query.len() - 1)
+    let .Ok(found) = try std.text.find_from(s, query, search_from) else { return .None }
+    let m_end = found + query.len()
+    if found >= limit { return .None }
+    if m_end <= at {
+        let .Ok(again) = try std.text.find_from(s, query, at) else { return .None }
+        if again >= limit { return .None }
+        return .Some((again, again + query.len()))
+    }
+    .Some((found, m_end))
+}
+
+// Split syntax runs at selection and live-search match boundaries. The same
+// byte positions drive drawing, hit-testing, wrapping, and the terminal cursor.
+priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y: u64, right: u64,
+    th: tui.Theme, row_bg: ui.tokens.PackedColor, query: str) {
     let s = e.doc.text()
     let x = left
     let at = r.start
@@ -89,14 +169,20 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
     while at < r.end && x < right {
         while token < e.tokens.len() && e.tokens[token].end <= at { token += 1 }
         let end = r.end
-        let style = ink(224)
+        let style = pen_style(th.text, row_bg)
         if token < e.tokens.len() {
             let span = e.tokens[token]
             if span.start > at { end = std.num.min(end, span.start) }
-            else { end = std.num.min(end, span.end); style = syntax_style(span.tone) }
+            else { end = std.num.min(end, span.end); style = syntax_style(span.tone, th, row_bg) }
+        }
+        if !query.is_empty() {
+            if next_match_range(s, query, at, r.end) is .Some((ms, me)) {
+                if at < ms { end = std.num.min(end, ms) }
+                else if at < me { end = std.num.min(end, me); style = search_match_style(th) }
+            }
         }
         if at < e.selection.start() { end = std.num.min(end, e.selection.start()) }
-        else if at < e.selection.end() { end = std.num.min(end, e.selection.end()); style = selected() }
+        else if at < e.selection.end() { end = std.num.min(end, e.selection.end()); style = selected_style(th) }
         let run: view str = s[at..end]
         if terminal.has_term_hazard(run) {
             let clean = terminal.sanitize(run.to_owned().replace("\t", "    "))
@@ -109,7 +195,9 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
 }
 
 priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, title: str, key: str,
-    focus: bool, cursor: bool, state: str, placeholder: str) {
+    focus: bool, cursor: bool, state: str, placeholder: str, th: tui.Theme, query: str) {
+    let bg = if focus { th.base } else { th.sunken }
+    terminal.clear_rect(mut g, a, pen_style(th.text, bg))
     let height = a.h.to_u64() - 2
     let gutter_size = gutter(e)
     let left = a.x.to_u64() + 1 + gutter_size
@@ -119,21 +207,31 @@ priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, titl
     let row = e.cursor_row()
     let caret = e.selection.caret
     let line = e.rows[row].number
-    let info = if e.dirty() { "Unsaved" } else { state.clone() }
+    let dirty = e.dirty()
+    let info = if dirty { "Unsaved" } else { state.clone() }
     if focus {
         let col = cell_width(e.doc.text(), line_start(e.doc.text(), caret), caret) + 1
         if !info.is_empty() { info.push("   ") }
         info.push("$line:$col")
     }
-    pane_heading(mut g, a, title, key, info, focus)
+    let title_pen = if focus { th.title } else { th.quiet }
+    let info_pen = if dirty || state == "Read-only" || state == "Regression test required" { th.warn } else { th.quiet }
+    pane_heading(mut g, a, title, key, info, focus, th, bg, title_pen, info_pen)
     for i in e.top..std.num.min(e.rows.len(), e.top + height) {
         let r = e.rows[i]
         let y = a.y.to_u64() + 1 + i - e.top
-        if !r.continued {
-            right_label(mut g, left - 1, y, gutter_size - 1, "${r.number}", ink(if i == row { 211 } else { 136 }))
+        let active_line = focus && i == row
+        let row_bg = if active_line { th.selected } else { bg }
+        if active_line {
+            terminal.clear_rect(mut g, rect(a.x.to_u64(), y, a.w.to_u64(), 1), pen_style(th.text, row_bg))
         }
-        draw_code_row(mut g, e, r, left, y, right)
-        if e.doc.len() == 0 { label(mut g, left, y, right - left, placeholder, ink(158)) }
+        if !r.continued {
+            let num_pen = if active_line { th.accent } else { th.faint }
+            right_label(mut g, left - 1, y, gutter_size - 1, "${r.number}",
+                pen_style(num_pen, row_bg, if active_line { ui.tokens.ATTR_BOLD } else { 0 }))
+        }
+        draw_code_row(mut g, e, r, left, y, right, th, row_bg, query)
+        if e.doc.len() == 0 { label(mut g, left, y, right - left, placeholder, pen_style(th.faint, row_bg)) }
         if cursor && i == row {
             let x = left + cell_width(e.doc.text(), r.start, caret)
             terminal.set_cursor(mut g, std.num.min(x, right - 1), y, true)
@@ -141,92 +239,423 @@ priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area, titl
     }
 }
 
-priv fn draw_header(mut g: terminal.Grid, w: Workspace) {
+priv fn action_chip(mut v: tui.View<UiClick>, key_id: str, shortcut: str, label_text: str, cmd: Command,
+    th: tui.Theme, primary: bool = false) {
+    let key_fg = if primary { th.accent.foreground } else { th.link.foreground }
+    let lbl_fg = if primary { th.title.foreground } else { th.quiet.foreground }
+    v.row_keyed(key_id, tui.Box {
+        height: .Fixed { cells: 1 },
+        background: th.raised,
+        hover_background: th.selected,
+        padding: tui.Insets { left: 0, right: 1, top: 0, bottom: 0 },
+    }) { mut v =>
+        v.rich(tui.TextOptions { background: th.raised }) { mut v =>
+            v.span(shortcut, tui.Style { foreground: key_fg, bold: true })
+            v.span(" ", tui.Style { foreground: th.quiet.foreground })
+            v.span(label_text, tui.Style { foreground: lbl_fg, bold: primary })
+        }
+    }
+    v.on_click(.RunCommand(cmd))
+}
+
+priv struct Chrome {
+    title: str
+    context: str
+    mode_text: str
+    meta: str
+    assist: str
+    assist_ok: bool
+    timer: str
+    queued: u64
+    demo: bool
+    has_session: bool
+    done: bool
+    busy: bool
+    tick: u64
+    status: str
+    toast_kind: tui.kit.ToastKind
+    cue: str
+    modal: Modal
+    detail: Detail
+    focus: Pane
+    target: Pane
+    search: str
+    palette_query: str
+    palette_index: u64
+    palette: Vec<PaletteEntry>
+    has_output: bool
+    results_empty: bool
+    output_empty: bool
+    results_scrollable: bool
+}
+
+priv fn snapshot_chrome(w: Workspace, cols: u64) -> Chrome {
     let title = "Practice"
     let context = if w.launch.demo { "Preview · clears on exit" } else { terminal.sanitize(w.launch.profile.name) }
+    let mode_text = ""
     let meta = w.launch.profile.language.label()
-    let progress = ""
+    let assist = ""
+    let assist_ok = false
+    let timer = ""
     if w.session is .Some(s) {
         let r = s.rep
         title = terminal.sanitize(r.title)
+        mode_text = r.mode.label()
         let level = if r.difficulty is .Some(d) { " · ${d.label()}" } else { "" }
-        meta = "${r.mode.label()} · ${r.language.label()}$level · ${r.minutes} min"
-        if s.attempt.viewed_solution || s.attempt.hints > 0 || s.attempt.outcome == "passed" {
-            progress.push("${s.attempt.assistance()}   ")
+        meta = " · ${r.language.label()}$level · ${r.minutes} min"
+        if s.attempt.outcome == "passed" {
+            assist = "Passed · ${s.attempt.assistance()}"
+            assist_ok = true
+        } else if s.attempt.viewed_solution || s.attempt.hints > 0 {
+            assist = s.attempt.assistance()
         }
-        progress.push(elapsed(w.active / SECOND))
-        if std.text.str_width(meta) + std.text.str_width(progress) + 13 <= g.cols { progress.push(" active") }
+        timer = elapsed(w.active / SECOND)
+        if std.text.str_width(mode_text) + std.text.str_width(meta) + std.text.str_width(assist) +
+            std.text.str_width(timer) + 16 <= cols { timer.push(" active") }
     }
-    let context_width = std.num.min(g.cols / 3 + 2, std.text.str_width(context))
-    label(mut g, 2, 0, g.cols - context_width - 6, title, bold(255))
-    right_label(mut g, g.cols - 2, 0, context_width, context, ink(184))
-    label(mut g, 2, 1, g.cols - 4, meta, ink(206))
-    right_label(mut g, g.cols - 2, 1, remaining(g.cols, std.text.str_width(meta) + 6), progress, ink(187))
+    let palette: Vec<PaletteEntry> = if w.modal == .Palette { filtered_palette(w) } else { [] }
+    Chrome {
+        title: move title, context: move context, mode_text: move mode_text, meta: move meta,
+        assist: move assist, assist_ok, timer: move timer, queued: w.queued, demo: w.launch.demo,
+        has_session: w.session.is_some(), done: w.done(), busy: w.busy, tick: w.tick,
+        status: w.status.clone(), toast_kind: w.toast_kind,
+        cue: if w.modal == .None && cols >= 74 { focus_location(w) } else { "" },
+        modal: w.modal, detail: w.detail, focus: w.focus, target: w.target,
+        search: w.search.clone(), palette_query: w.palette_query.clone(), palette_index: w.palette_index,
+        palette: move palette, has_output: !w.output.source.is_empty(),
+        results_empty: w.layout.results.is_empty(), output_empty: w.layout.output.is_empty(),
+        results_scrollable: w.results.rows.len() + 2 > w.layout.results.h.to_u64(),
+    }
 }
 
-priv fn draw_footer(mut g: terminal.Grid, w: Workspace) {
-    let y = g.rows - 1
-    let edge = g.cols - 2
-    let fixed = "F10 Help   Ctrl+Q Quit"
-    let width = edge - std.text.str_width(fixed) - 5
-    right_label(mut g, edge, y, g.cols - 4, fixed, ink(194))
-    if w.busy {
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-        let frame = spinner[(w.tick / 100_000_000) % 10]
-        label(mut g, 2, y, 10, "Esc Cancel", bold(255))
-        label(mut g, 2, y - 1, g.cols - 4, "$frame ${w.status}", ink(214))
+priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    v.col_keyed("header", tui.Box {
+        width: .Fill,
+        height: .Fixed { cells: 2 },
+        background: th.raised,
+        padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.raised }) { mut v =>
+            v.text_untrusted(c.title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+            if c.queued > 0 && !c.demo {
+                v.row_keyed("queue-pill", tui.Box { height: .Fixed { cells: 1 }, background: th.raised, hover_background: th.selected }) { mut v =>
+                    v.text("${c.queued} queued", tui.TextOptions { foreground: th.link.foreground, bold: true })
+                }
+                v.on_click(.RunCommand(.PrepareRep))
+            }
+            v.text_untrusted(c.context, tui.TextOptions { foreground: th.quiet.foreground })
+        }
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.raised }) { mut v =>
+            v.rich(tui.TextOptions { width: .Fill, background: th.raised }) { mut v =>
+                if !c.mode_text.is_empty() {
+                    v.span(c.mode_text, tui.Style { foreground: th.link.foreground, bold: true })
+                }
+                v.span(c.meta, tui.Style { foreground: th.quiet.foreground })
+            }
+            if !c.assist.is_empty() {
+                let pen = if c.assist_ok { th.ok } else { th.warn }
+                v.text(c.assist, tui.TextOptions { foreground: pen.foreground, bold: c.assist_ok })
+            }
+            if !c.timer.is_empty() {
+                v.text(c.timer, tui.TextOptions { foreground: th.quiet.foreground })
+            }
+        }
+    }
+}
+
+priv fn focus_location(w: Workspace) -> str {
+    let .Some(s) = w.session else { return "" }
+    match w.focus {
+        .Brief => "Reading Brief · Alt+↑/↓ scroll · Alt+2 Code · Alt+3 Tests"
+        .Code => if s.rep.mode == .Test { "Viewing Code (read-only) · Alt+3 Tests to write assertions" }
+            else { "Editing Code · F5/Ctrl+R run · Ctrl+K commands" }
+        .Tests => "Editing Tests · F5/Ctrl+R run · Ctrl+K commands"
+        .Results => if w.detail == .History { "Viewing History · ↑/↓ scroll · Esc back" }
+            else if w.detail == .Reference { "Viewing Solution · ↑/↓ scroll · Esc back" }
+            else { "Viewing Results · Alt+O Output · Esc back to editor" }
+        .Output => "Viewing Output · Alt+O Results · Esc back to editor"
+    }
+}
+
+priv fn build_toast_strip(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+    if c.busy {
+        let frame = tui.kit.spinner_glyph(c.tick / 100_000_000)
+        v.row_keyed("toast", tui.Box {
+            width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+            background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+        }) { mut v =>
+            v.text(frame, tui.TextOptions { foreground: th.accent.foreground, bold: true })
+            v.text_untrusted(c.status, tui.TextOptions { foreground: th.link.foreground, bold: true, width: .Fill })
+        }
         return
     }
-    if !w.status.is_empty() {
-        label(mut g, 2, y - 1, g.cols - 4, w.status, ink(212))
+    if !c.status.is_empty() && c.modal != .Find {
+        let pen = toast_pen(c.toast_kind, th)
+        v.row_keyed("toast", tui.Box {
+            width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+            background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+        }) { mut v =>
+            v.text(toast_icon(c.toast_kind), tui.TextOptions { foreground: pen.foreground, bold: true })
+            v.text_untrusted(c.status, tui.TextOptions { foreground: pen.foreground, bold: true, width: .Fill })
+        }
+        return
     }
-    let reading = w.focus == .Results && (w.detail == .History || w.detail == .Reference)
-    let (action, keys) = if reading {
-        let more = w.results.rows.len() + 2 > w.layout.results.h.to_u64()
-        ("Esc Back", if more { "↑/↓ Scroll" } else { "" })
-    } else if w.session.is_none() { ("F6 Retry", "F7 History") }
-    else if w.done() && w.launch.demo { ("F4 Solution", "F7 History") }
-    else if w.done() { ("F6 Next", "F4 Solution   F7 History") }
-    else if w.focus == .Output && w.layout.results.is_empty() { ("F5 Run", "Alt+O Results   Esc Back") }
-    else if w.detail == .Checks && w.layout.output.is_empty() && !w.output.source.is_empty() {
-        ("F5 Run", "F2 Hint   Alt+O Output")
-    } else if g.cols >= 100 { ("F5 Run", "F2 Hint   Ctrl+F Find   F3 Editor   Alt+↑/↓ Brief") }
-    else { ("F5 Run", "F2 Hint   Ctrl+F Find") }
-    let next = terminal.put_str(mut g, 2, y, action, bold(255)) + 3
-    label(mut g, next, y, remaining(width + 2, next), keys, ink(207))
+    v.row_keyed("toast", tui.Box {
+        width: .Fill, height: .Fixed { cells: 1 },
+        background: th.base, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+    }) { mut v =>
+        if !c.cue.is_empty() {
+            v.text(c.cue, tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+        }
+    }
 }
 
-priv fn draw_find(mut g: terminal.Grid, w: Workspace) {
-    let y = g.rows - 1
-    let help = if w.status.is_empty() { "Enter Next   Esc Close" } else { "${w.status}    Enter Next   Esc Close" }
-    let width = g.cols - std.text.str_width(help) - 13
-    let query = ui.tokens.fit(w.search, width, .Left)
-    label(mut g, 2, y, 5, "Find", bold(255))
-    label(mut g, 8, y, width, query, ink(234))
-    right_label(mut g, g.cols - 2, y, g.cols - 4, help, ink(202))
-    terminal.set_cursor(mut g, 8 + std.text.str_width(query), y, true)
+priv fn build_action_bar(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64) -> u32 {
+    if c.modal == .Find {
+        let target_name = if c.target == .Tests { "Tests" } else { "Code" }
+        let help = if c.status.is_empty() { "Enter Next   Esc Close" } else { "${c.status}   Enter Next   Esc Close" }
+        let status_pen = if c.status == "No matches" { th.danger } else if !c.status.is_empty() { th.ok } else { th.quiet }
+        let query_node = tui.engine.NO_NODE
+        v.row_keyed("find-bar", tui.Box {
+            width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+            background: th.overlay, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+        }) { mut v =>
+            v.text("Find in $target_name", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+            let max_q = remaining(cols, std.text.str_width("Find in $target_name") + std.text.str_width(help) + 8)
+            let shown = ui.tokens.fit(c.search, std.num.max(8, max_q), .Left)
+            v.text_untrusted(shown, tui.TextOptions { foreground: th.title.foreground, background: th.sunken, width: .Fill })
+            query_node = v.last_node
+            v.text(help, tui.TextOptions { foreground: status_pen.foreground })
+        }
+        return query_node
+    }
+    v.row_keyed("footer", tui.Box {
+        width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+        background: th.raised, padding: tui.Insets { left: 2, right: 2, top: 0, bottom: 0 },
+    }) { mut v =>
+        if c.busy {
+            action_chip(mut v, "act-cancel", "Esc", "Cancel", .CancelJob, th, true)
+        } else {
+            let reading = c.focus == .Results && (c.detail == .History || c.detail == .Reference)
+            if reading {
+                action_chip(mut v, "act-back", "Esc", "Back", .ReturnFocus, th, true)
+                if c.results_scrollable {
+                    v.text("↑/↓ Scroll", tui.TextOptions { foreground: th.quiet.foreground })
+                }
+            } else if !c.has_session {
+                action_chip(mut v, "act-retry", "F6", "Retry", .NextRep, th, true)
+                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            } else if c.done && c.demo {
+                action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th, true)
+                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            } else if c.done {
+                action_chip(mut v, "act-next", "F6", "Next", .NextRep, th, true)
+                action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th)
+                action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            } else if c.focus == .Output && c.results_empty {
+                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
+                action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
+                action_chip(mut v, "act-back", "Esc", "Back", .ReturnFocus, th)
+            } else if c.detail == .Checks && c.output_empty && c.has_output {
+                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
+                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+                action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
+            } else if cols >= 100 {
+                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
+                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+                action_chip(mut v, "act-cmds", "Ctrl+K", "Commands", .OpenPalette, th)
+                action_chip(mut v, "act-find", "Ctrl+F", "Find", .FindInEditor, th)
+                action_chip(mut v, "act-ext", "F3", "Editor", .ExternalEditor, th)
+            } else {
+                action_chip(mut v, "act-run", "F5", "Run", .RunChecks, th, true)
+                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+                action_chip(mut v, "act-cmds", "Ctrl+K", "Cmds", .OpenPalette, th)
+            }
+        }
+        v.spacer(.Fill, .Fixed { cells: 1 })
+        action_chip(mut v, "act-help", "F10", "Help", .ShowShortcuts, th)
+        action_chip(mut v, "act-quit", "Ctrl+Q", "Quit", .Quit, th)
+    }
+    tui.engine.NO_NODE
 }
 
-priv fn draw_modal(mut g: terminal.Grid, mut w: Workspace) {
-    terminal.hide_cursor(mut g)
-    if w.modal == .Find { draw_find(mut g, w); return }
-    let y = g.rows - 1
-    let reveal = w.modal == .Solution
+priv fn build_palette_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) -> u32 {
+    let matches = c.palette
+    let total = matches.len()
+    let selected = if total == 0 { 0 } else { std.num.min(c.palette_index, total - 1) }
+    let max_list = remaining(rows, 10)
+    let visible = std.num.min(total, std.num.max(3, std.num.min(10, max_list)))
+    let start = if selected >= visible { selected + 1 - visible } else { 0 }
+    let width = std.num.min(64, remaining(cols, 4))
+    let query_node = tui.engine.NO_NODE
+    v.overlay("palette", tui.Overlay {
+        width: .Fixed { cells: width.to_u16() },
+        height: .Hug,
+        max_height: remaining(rows, 2).to_u16(),
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.border_focus,
+        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 130,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            v.text("Commands", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+            v.text("Esc Close", tui.TextOptions { foreground: th.quiet.foreground })
+        }
+        v.row_keyed("palette-query", tui.Box {
+            width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+            background: th.sunken, padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        }) { mut v =>
+            v.text("›", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+            if c.palette_query.is_empty() {
+                v.text("Type a command (run, hint, output, solution…)", tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+            } else {
+                v.text_untrusted(c.palette_query, tui.TextOptions { foreground: th.title.foreground, width: .Fill })
+            }
+            query_node = v.last_node
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        if total == 0 {
+            v.text("No matching commands.", tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+        } else {
+            for i in start..(start + visible) {
+                let item = matches[i]
+                let is_sel = i == selected
+                let row_bg = if is_sel { th.selected } else { th.overlay }
+                let marker = if is_sel { "›" } else { " " }
+                v.row_keyed("pal-$i", tui.Box {
+                    width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
+                    background: row_bg, hover_background: th.selected,
+                }) { mut v =>
+                    v.text(marker, tui.TextOptions { foreground: th.accent.foreground, bold: true })
+                    v.text(item.spec.title, tui.TextOptions {
+                        foreground: if is_sel { th.title.foreground } else { th.text.foreground },
+                        bold: is_sel,
+                    })
+                    if width >= 54 {
+                        v.text(item.spec.hint, tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+                    } else {
+                        v.spacer(.Fill, .Fixed { cells: 1 })
+                    }
+                    v.text(item.spec.shortcut, tui.TextOptions {
+                        foreground: if is_sel { th.accent.foreground } else { th.link.foreground },
+                        bold: is_sel,
+                    })
+                }
+                v.on_click(.SelectPalette(i))
+            }
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        let count_text = if total == 1 { "1 command" } else { "$total commands" }
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            v.text("↑/↓ Move   Enter Run", tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+            v.text(count_text, tui.TextOptions { foreground: th.faint.foreground })
+        }
+    }
+    v.on_backdrop_click(.DismissModal)
+    query_node
+}
+
+priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, rows: u64) {
+    let w = std.num.min(cols, 66)
+    let h = std.num.min(rows, 22)
+    v.overlay("help", tui.Overlay {
+        width: .Fixed { cells: w.to_u16() },
+        height: .Fixed { cells: h.to_u16() },
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.border_focus,
+        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        anchor: .Center,
+        backdrop: true,
+        backdrop_alpha: 140,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
+            v.text("Shortcuts", tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
+            v.row_keyed("help-close", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
+                v.text("Esc Close", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+            }
+            v.on_click(.DismissModal)
+        }
+        v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
+        for line in HELP.split("\n") {
+            let trimmed = line.trim()
+            if trimmed == "Practice" || trimmed == "Navigation" || trimmed == "Editing" {
+                v.text(trimmed, tui.TextOptions { foreground: th.link.foreground, bold: true, width: .Fill })
+            } else {
+                v.text(line, tui.TextOptions { foreground: th.text.foreground, width: .Fill })
+            }
+        }
+    }
+    v.on_backdrop_click(.DismissModal)
+}
+
+priv fn build_confirm_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) {
+    let reveal = c.modal == .Solution
     let title = if reveal { "Reveal solution?" } else { "Replace this rep?" }
     let detail = if reveal { "This counts as assisted practice." } else { "Choosing a reason ends this attempt." }
-    let choices = if reveal { "Enter Reveal" } else { "1 Too large   2 Unclear   3 Broken   4 Too easy" }
-    let next = terminal.put_str(mut g, 2, y - 1, title, bold(255)) + 2
-    label(mut g, next, y - 1, g.cols - next - 2, detail, ink(208))
-    label(mut g, 2, y, g.cols - 16, choices, bold(237))
-    right_label(mut g, g.cols - 2, y, 10, "Esc Cancel", ink(190))
+    v.overlay("confirm", tui.Overlay {
+        width: .Fixed { cells: (cols - 2).to_u16() },
+        height: .Fixed { cells: 4 },
+        anchor: .Absolute,
+        offset_x: 1,
+        offset_y: remaining(rows, 5).to_i16(),
+        background: th.overlay,
+        border: .Rounded,
+        border_color: th.warn.foreground,
+        padding: tui.Insets { left: 1, right: 1, top: 0, bottom: 0 },
+        backdrop: false,
+        trap_focus: true,
+    }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.overlay }) { mut v =>
+            v.text(title, tui.TextOptions { foreground: th.title.foreground, bold: true })
+            v.text(detail, tui.TextOptions { foreground: if reveal { th.warn.foreground } else { th.quiet.foreground }, width: .Fill })
+        }
+        v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 2, background: th.overlay }) { mut v =>
+            if reveal {
+                v.row_keyed("confirm-ok", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
+                    v.rich(tui.TextOptions { background: th.overlay }) { mut v =>
+                        v.span("Enter", tui.Style { foreground: th.accent.foreground, bold: true })
+                        v.span(" Reveal", tui.Style { foreground: th.title.foreground, bold: true })
+                    }
+                }
+                v.on_click(.ConfirmSolution)
+            } else {
+                let choices: Vec<(u8, str, str)> = [
+                    (1, "1", "Too large"), (2, "2", "Unclear"), (3, "3", "Broken"), (4, "4", "Too easy"),
+                ]
+                for item in choices {
+                    let (n, num, label_text) = item
+                    v.row_keyed("rep-$n", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
+                        v.rich(tui.TextOptions { background: th.overlay }) { mut v =>
+                            v.span(num, tui.Style { foreground: th.accent.foreground, bold: true })
+                            v.span(" $label_text", tui.Style { foreground: th.text.foreground, bold: true })
+                        }
+                    }
+                    v.on_click(.ReplaceWith(n))
+                }
+            }
+            v.spacer(.Fill, .Fixed { cells: 1 })
+            v.row_keyed("confirm-cancel", tui.Box { height: .Fixed { cells: 1 }, background: th.overlay, hover_background: th.selected }) { mut v =>
+                v.text("Esc Cancel", tui.TextOptions { foreground: th.quiet.foreground })
+            }
+            v.on_click(.DismissModal)
+        }
+    }
 }
 
-priv fn draw_feedback(mut g: terminal.Grid, mut w: Workspace, lang: Language) {
+priv fn draw_feedback(mut g: terminal.Grid, mut w: Workspace, lang: Language, th: tui.Theme) {
     let count = ""
+    let count_pen = th.quiet
     if w.detail == .Checks && w.result is .Some(r) {
         let passed: u64 = 0
         for c in r.checks { if c.status == "passed" { passed += 1 } }
         count = "$passed/${r.checks.len()} passed"
+        count_pen = if passed == r.checks.len() { th.ok } else { th.danger }
     }
     let title = match w.detail {
         .History => "History"
@@ -236,58 +665,103 @@ priv fn draw_feedback(mut g: terminal.Grid, mut w: Workspace, lang: Language) {
             else if w.session is .Some(s) && s.attempt.outcome == "passed" { "Rep complete" }
             else { "Results" }
     }
+    let title_pen = match w.detail {
+        .Failure => th.danger
+        .Checks => if w.stale { th.warn }
+            else if w.session is .Some(s) && s.attempt.outcome == "passed" { th.ok }
+            else if w.focus == .Results { th.title } else { th.quiet }
+        _ => if w.focus == .Results { th.title } else { th.quiet }
+    }
     let shortcut = if w.detail == .History || w.detail == .Reference { "" } else { "Alt+4" }
     draw_article(mut g, mut w.results, w.layout.results, lang, title, shortcut, count,
-        w.focus == .Results, w.detail == .Reference || w.detail == .Failure, "No checks yet.")
+        w.focus == .Results, w.detail == .Reference || w.detail == .Failure, th, title_pen, count_pen,
+        w.detail == .Checks, "No checks yet.")
     let output = if w.stale { "Previous output" } else { "Output" }
+    let out_title_pen = if w.stale { th.warn } else if w.focus == .Output { th.title } else { th.quiet }
     let key = if w.focus == .Output && w.layout.results.is_empty() { "" } else { "Alt+O" }
     draw_article(mut g, mut w.output, w.layout.output, lang, output, key, "",
-        w.focus == .Output, false, "No output.")
+        w.focus == .Output, false, th, out_title_pen, th.quiet, false, "No output.")
 }
 
-priv fn draw(mut g: terminal.Grid, mut w: Workspace) {
-    terminal.clear(mut g)
+priv fn draw(mut g: terminal.Grid, mut w: Workspace, look: terminal.Look = default_look()) {
     let cols = g.cols
     let rows = g.rows
-    terminal.clear_rect(mut g, rect(0, 0, cols, rows), ink(231))
+    let th = tui.Theme.from_ground(look.theme, look.depth, look.ground)
     terminal.hide_cursor(mut g)
     w.layout = arrange(cols, rows, w)
     if cols < 68 || rows < 22 {
-        label(mut g, 0, 0, cols, "Resize to at least 68 × 22.", bold(255))
-        if rows > 1 { label(mut g, 0, 1, cols, "Ctrl+Q Save and quit", ink(193)) }
+        terminal.clear_rect(mut g, rect(0, 0, cols, rows), pen_style(th.text, th.base))
+        label(mut g, 0, 0, cols, "Resize to at least 68 × 22.", pen_style(th.title, th.base, ui.tokens.ATTR_BOLD))
+        if rows > 1 { label(mut g, 0, 1, cols, "Ctrl+Q Save and quit", pen_style(th.quiet, th.base)) }
         return
     }
+    // Phase 1: declare chrome and overlays with `pkg/tui`.
+    let chrome = snapshot_chrome(w, cols)
+    w.ui_view.reset(cols.to_u16(), rows.to_u16(), chrome.tick, tui.Id.none(), w.hovered, th)
+    let find_node = tui.engine.NO_NODE
+    let palette_node = tui.engine.NO_NODE
+    w.ui_view.col(tui.Box { width: .Fill, height: .Fill, background: th.base }) { mut v =>
+        build_header(mut v, chrome, th)
+        v.canvas("workspace", tui.CanvasOptions { width: .Fill, height: .Fill, background: th.base })
+        build_toast_strip(mut v, chrome, th)
+        find_node = build_action_bar(mut v, chrome, th, cols)
+    }
+    if chrome.modal == .Palette { palette_node = build_palette_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    else if chrome.modal == .Help { build_help_overlay(mut w.ui_view, th, cols, rows) }
+    else if chrome.modal == .Replace || chrome.modal == .Solution { build_confirm_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    w.ui_view.finish_build()
+    tui.engine.layout(w.ui_view.decl, cols.to_u16(), rows.to_u16(), mut w.ui_laid)
+
+    // Phase 2: paint base chrome, then workspace canvases, then dimmed-backdrop overlays.
+    tui.engine.paint_base_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
     let l = w.launch.profile.language
-    if w.modal == .Help {
-        let guide = rect((cols - 66) / 2, (rows - 20) / 2, 66, 21)
-        draw_article(mut g, mut w.help, guide, l, "Shortcuts", "", "Esc Close", false, true)
-        return
-    }
-    draw_header(mut g, w)
     if w.session is .Some(s) {
+        let div_style = tui.to_term_style(th.border, th.base, 0)
         if cols >= 100 {
-            terminal.vline(mut g, w.layout.brief.right(), 3, w.layout.brief.h.to_u64() - 1, .Rounded, ink(82))
+            terminal.vline(mut g, w.layout.brief.right(), w.layout.brief.y.to_u64(),
+                remaining(w.layout.brief.h.to_u64(), 1), .Rounded, div_style)
             if !w.layout.results.is_empty() && !w.layout.output.is_empty() {
                 terminal.vline(mut g, w.layout.results.right(), w.layout.results.y.to_u64(),
-                    w.layout.results.h.to_u64() - 1, .Rounded, ink(82))
+                    remaining(w.layout.results.h.to_u64(), 1), .Rounded, div_style)
             }
         }
-        draw_article(mut g, mut w.brief, w.layout.brief, l, "Brief", "Alt+1", "", w.focus == .Brief, true)
+        let brief_pen = if w.focus == .Brief { th.title } else { th.quiet }
+        draw_article(mut g, mut w.brief, w.layout.brief, l, "Brief", "Alt+1", "", w.focus == .Brief, true, th, brief_pen, th.quiet)
         let typing = !w.busy && !w.done() && w.modal == .None
         let code_state = if s.rep.mode == .Test { "Read-only" } else { "" }
+        let code_query = if w.modal == .Find && w.target == .Code { w.search.clone() } else { "" }
         draw_editor(mut g, mut w.code, w.layout.code, "Code", "Alt+2", w.focus == .Code,
-            typing && w.focus == .Code && s.rep.mode != .Test, code_state, "")
+            typing && w.focus == .Code && s.rep.mode != .Test, code_state, "", th, code_query)
         let tests_state = if w.done() || !w.tests.doc.text().is_empty() { "" }
             else if s.rep.mode == .Build { "Optional" } else if s.rep.mode == .Debug { "Regression test required" } else { "" }
         let example = if w.done() { "" } else if l == .Python { "assert solve(value) == expected" }
             else { "assert.deepEqual(solve(value), expected)" }
+        let tests_query = if w.modal == .Find && w.target == .Tests { w.search.clone() } else { "" }
         draw_editor(mut g, mut w.tests, w.layout.tests, "Tests", "Alt+3", w.focus == .Tests,
-            typing && w.focus == .Tests, tests_state, example)
-        draw_feedback(mut g, mut w, l)
+            typing && w.focus == .Tests, tests_state, example, th, tests_query)
+        draw_feedback(mut g, mut w, l, th)
     } else {
         let title = if w.detail == .History { "History" } else if w.detail == .Failure { "Could not prepare a rep" } else { "New rep" }
-        draw_article(mut g, mut w.results, w.layout.results, l, title, "", "", false, w.detail == .Failure,
+        let pen = if w.detail == .Failure { th.danger } else { th.title }
+        draw_article(mut g, mut w.results, w.layout.results, l, title, "", "", false, w.detail == .Failure, th, pen, th.quiet, false,
             "Generation uses your Codex allowance.")
     }
-    if w.modal == .None { draw_footer(mut g, w) } else { draw_modal(mut g, mut w) }
+    tui.engine.paint_overlays_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
+
+    // Place input cursor cleanly for Palette and Find inputs.
+    if w.modal == .Palette && palette_node != tui.engine.NO_NODE && palette_node.to_u64() < w.ui_laid.pos_x.len() {
+        let px = w.ui_laid.pos_x[palette_node.to_u64()].to_u64()
+        let py = w.ui_laid.pos_y[palette_node.to_u64()].to_u64()
+        let pw = w.ui_laid.rect[palette_node.to_u64()].w.to_u64()
+        let offset = if w.palette_query.is_empty() { 0 } else { std.num.min(remaining(pw, 1), std.text.str_width(w.palette_query)) }
+        terminal.set_cursor(mut g, px + offset, py, true)
+    } else if w.modal == .Find && find_node != tui.engine.NO_NODE && find_node.to_u64() < w.ui_laid.pos_x.len() {
+        let fx = w.ui_laid.pos_x[find_node.to_u64()].to_u64()
+        let fy = w.ui_laid.pos_y[find_node.to_u64()].to_u64()
+        let fw = w.ui_laid.rect[find_node.to_u64()].w.to_u64()
+        let offset = std.num.min(remaining(fw, 1), std.text.str_width(w.search))
+        terminal.set_cursor(mut g, fx + offset, fy, true)
+    } else if w.modal != .None {
+        terminal.hide_cursor(mut g)
+    }
 }

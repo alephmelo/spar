@@ -29,10 +29,10 @@ priv fn arrange(cols: u64, rows: u64, w: Workspace) -> Layout {
     let focus = w.focus
     let wide = cols >= 100
     let width = cols - 2
-    // Reserve the same two header lines and footer throughout the session.
-    // An idle runner takes no rows until the user asks for its pane.
+    // Reserve rows 0..2 for the raised header and the bottom two rows for the
+    // toast strip and clickable action bar.
     if w.session.is_none() {
-        l.results = rect(1, 3, width, rows - 4)
+        l.results = rect(1, 2, width, rows - 4)
         return move l
     }
     let feedback = if focus == .Output || focus == .Results {
@@ -42,15 +42,15 @@ priv fn arrange(cols: u64, rows: u64, w: Workspace) -> Layout {
     let field = rows - 4 - feedback
     let bw = if wide { width * 36 / 100 } else { width }
     let bh = if wide { field } else { std.num.min(10, std.num.max(4, field * 2 / 5)) }
-    l.brief = rect(1, 3, bw, bh)
+    l.brief = rect(1, 2, bw, bh)
     let x = if wide { bw + 4 } else { 1 }
-    let y = if wide { 3 } else { 3 + bh }
+    let y = if wide { 2 } else { 2 + bh }
     let height = if wide { field } else { field - bh }
     let code = std.num.max(3, std.num.min(height - 3, height * (if focus == .Tests { 40 } else { 62 }) / 100))
     l.code = rect(x, y, cols - 1 - x, code)
     l.tests = rect(x, y + code, cols - 1 - x, height - code)
     if feedback == 0 { return move l }
-    let bottom = 3 + field
+    let bottom = 2 + field
     if wide && w.detail == .Checks && w.result.is_some() && (!w.output.source.is_empty() || focus == .Output) {
         let rw = width * (if focus == .Output { 38 } else if focus == .Results { 62 } else { 50 }) / 100
         l.results = rect(1, bottom, rw, feedback)

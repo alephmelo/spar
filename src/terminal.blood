@@ -1,26 +1,28 @@
 namespace spar
 
-priv fn input(mut w: Workspace, mut db: bsqlite.Database, ev: terminal.Event, rx: std.bytes.Bytes) needs {
+priv fn input(mut w: Workspace, mut db: bsqlite.Database, ev: terminal.Event, rx: std.bytes.Bytes) -> bool needs {
     std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process
 } fails { Error } {
     match ev {
         .Key { code, kind, mods, .. } => {
-            if kind == terminal.KEY_RELEASE { return }
+            if kind == terminal.KEY_RELEASE { return false }
             w.last_input = w.tick
             let key = if mods & terminal.MOD_CTRL != 0 && code >= 'A' && code <= 'Z' { code + 32 } else { code }
             workspace_key(mut w, mut db, key, mods)?
+            true
         }
         .Mouse { kind, button, col, row, mods, .. } => {
             if kind != terminal.MOUSE_MOVE { w.last_input = w.tick }
-            mouse(mut w, kind, button, col.to_u64(), row.to_u64(), mods)
+            mouse(mut w, mut db, kind, button, col.to_u64(), row.to_u64(), mods)?
         }
         .Paste { span } => {
             w.last_input = w.tick
             let bytes = rx.view_span(span)
             require(bytes.len() <= FILE_LIMIT, "Paste exceeds 32 KB.")?
             paste(mut w, std.text.from_utf8_lossy(bytes))?
+            true
         }
-        _ => {}
+        _ => false
     }
 }
 
@@ -39,7 +41,7 @@ priv fn pump(mut h: terminal.Host, mut u: terminal.Screen, mut w: Workspace, mut
     w.time(h.now())
     autosave(mut w, mut db)
     let rev = if w.busy { w.tick / 100_000_000 } else { w.active / SECOND }
-    if u.stale(rev) { draw(mut u.grid, mut w) }
+    if u.stale(rev) { draw(mut u.grid, mut w, u.look) }
     let bytes = u.present(rev)
     require(h.show(mut u, bytes), "Could not write to the terminal")?
     let interval: u64 = if w.busy { 40_000_000 } else { 250_000_000 }
@@ -57,8 +59,8 @@ priv fn pump(mut h: terminal.Host, mut u: terminal.Screen, mut w: Workspace, mut
     loop {
         let ev = u.read_event_at(scratch[0..n.to_u64()], w.tick)
         if ev is .None { break }
-        u.dirty = true
-        input(mut w, mut db, ev, u.rx) catch { e => w.show_error(e) }
+        let changed = input(mut w, mut db, ev, u.rx) catch { e => { w.show_error(e); true } }
+        if changed { u.dirty = true }
         if w.request != .None { break }
     }
 }
@@ -68,11 +70,11 @@ priv fn start_job(mut w: Workspace) -> Work fails { Error } {
     w.request = .None
     if w.detail != .Checks { w.checks() }
     if action == .Assess && w.session is .Some(s) {
-        w.status = "Checking tests"
+        w.notify(.Info, "Checking tests")
         return .Assess(s.clone())
     }
     require(action == .Prepare && !w.launch.demo, "Preparation is unavailable in preview")?
-    w.status = "Preparing a rep"
+    w.notify(.Info, "Preparing a rep")
     .Prepare(Batch {
         root: w.launch.root.clone(), profile: w.launch.profile.clone(), difficulty: w.launch.difficulty,
     })
@@ -85,11 +87,12 @@ priv fn run_job(mut h: terminal.Host, mut u: terminal.Screen, mut w: Workspace, 
     let work = start_job(mut w)?
     w.busy = true
     u.dirty = true
+    let _ = h.set_progress(.Indeterminate)
     let failure: Option<Error> = .None
     let result = try background(work) { job =>
         loop {
             let .Ok(message) = job.try_recv() else { break }
-            w.status = terminal.sanitize(message)
+            w.notify(.Info, terminal.sanitize(message))
             u.dirty = true
         }
         if !job.is_closed() {
@@ -97,12 +100,13 @@ priv fn run_job(mut h: terminal.Host, mut u: terminal.Screen, mut w: Workspace, 
         }
         failure.is_none() && w.request != .Cancel && w.request != .Quit
     }
+    let _ = h.set_progress(.Hidden)
     w.busy = false
     w.tick = h.now()
     u.dirty = true
     if failure is .Some(e) { fail e.clone() }
     if w.request == .Quit { return }
-    if w.request == .Cancel { w.request = .None; w.status = "Cancelled."; return }
+    if w.request == .Cancel { w.request = .None; w.notify(.Warn, "Cancelled."); return }
     match move result {
         .Ok(outcome) => w.finished(mut db, move outcome) catch { e => w.show_error(e) }
         .Err(e) => w.show_error(e)
