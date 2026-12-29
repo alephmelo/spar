@@ -176,21 +176,67 @@ pub fn Editor.find(mut e: Editor, query: str) -> bool {
     true
 }
 
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
+}
+
+priv fn prev_word(s: str, at: u64) -> u64 {
+    let cur = at
+    while cur > 0 {
+        let p = prev_char(s, cur)
+        if s.byte(p) == '\n' { return if cur == at { p } else { cur } }
+        if is_word_byte(s.byte(p)) { break }
+        cur = p
+    }
+    while cur > 0 {
+        let p = prev_char(s, cur)
+        if !is_word_byte(s.byte(p)) { break }
+        cur = p
+    }
+    cur
+}
+
+priv fn next_word(s: str, at: u64) -> u64 {
+    let cur = at
+    let n = s.len()
+    while cur < n {
+        if s.byte(cur) == '\n' { return if cur == at { next_char(s, cur) } else { cur } }
+        if is_word_byte(s.byte(cur)) { break }
+        cur = next_char(s, cur)
+    }
+    while cur < n && is_word_byte(s.byte(cur)) {
+        cur = next_char(s, cur)
+    }
+    cur
+}
+
 pub fn Editor.navigate(mut e: Editor, key: u32, mods: u8, height: u64) -> bool {
     let shift = mods & terminal.MOD_SHIFT != 0
     let ctrl = mods & terminal.MOD_CTRL != 0
+    let alt = mods & terminal.MOD_ALT != 0
+    let cmd = mods & terminal.MOD_SUPER != 0
     let at = e.selection.caret
     let text = e.doc.text()
     let target: u64 = 0
     let goal: Option<u64> = .None
     if key == terminal.KEY_LEFT {
-        target = if !shift && !e.selection.is_empty() { e.selection.start() } else { prev_char(text, at) }
+        target = if cmd { line_start(text, at) }
+            else if alt || ctrl { prev_word(text, at) }
+            else if !shift && !e.selection.is_empty() { e.selection.start() }
+            else { prev_char(text, at) }
     } else if key == terminal.KEY_RIGHT {
-        target = if !shift && !e.selection.is_empty() { e.selection.end() } else { next_char(text, at) }
+        target = if cmd { line_end(text, at) }
+            else if alt || ctrl { next_word(text, at) }
+            else if !shift && !e.selection.is_empty() { e.selection.end() }
+            else { next_char(text, at) }
     } else if key == terminal.KEY_HOME {
-        target = if ctrl { 0 } else { line_start(text, at) }
+        target = if ctrl || cmd { 0 } else { line_start(text, at) }
     } else if key == terminal.KEY_END {
-        target = if ctrl { text.len() } else { line_end(text, at) }
+        target = if ctrl || cmd { text.len() } else { line_end(text, at) }
+    } else if key == terminal.KEY_UP && cmd {
+        target = 0
+    } else if key == terminal.KEY_DOWN && cmd {
+        target = text.len()
     } else if key == terminal.KEY_UP || key == terminal.KEY_DOWN || key == terminal.KEY_PAGE_UP || key == terminal.KEY_PAGE_DOWN {
         if e.rows.is_empty() { return true }
         let row = e.cursor_row()
@@ -245,18 +291,31 @@ priv fn printable(key: u32) -> bool {
 pub fn Editor.type_key(mut e: Editor, key: u32, mods: u8) -> bool fails { Error } {
     let shift = mods & terminal.MOD_SHIFT != 0
     let ctrl = mods & terminal.MOD_CTRL != 0
-    if ctrl {
+    let alt = mods & terminal.MOD_ALT != 0
+    let cmd = mods & terminal.MOD_SUPER != 0
+    if ctrl || cmd {
         if key == 'z' && !shift { return change(mut e, .Undo) }
         if key == 'y' || key == 'z' { return change(mut e, .Redo) }
+        if key == terminal.KEY_BACKSPACE && cmd {
+            if e.selection.is_empty() {
+                e.selection.anchor = line_start(e.doc.text(), e.selection.caret)
+            }
+            return e.insert("")?
+        }
         return false
     }
     if key == terminal.KEY_DELETE || key == terminal.KEY_BACKSPACE {
         if e.selection.is_empty() {
             let at = e.selection.caret
-            e.selection.anchor = if key == terminal.KEY_BACKSPACE { prev_char(e.doc.text(), at) } else { next_char(e.doc.text(), at) }
+            e.selection.anchor = if key == terminal.KEY_BACKSPACE {
+                if alt { prev_word(e.doc.text(), at) } else { prev_char(e.doc.text(), at) }
+            } else {
+                if alt { next_word(e.doc.text(), at) } else { next_char(e.doc.text(), at) }
+            }
         }
         return e.insert("")?
     }
+    if alt { return false }
     if key == terminal.KEY_TAB || key == terminal.KEY_ENTER {
         let space = indent(e, key == terminal.KEY_TAB)
         return e.insert(space)?

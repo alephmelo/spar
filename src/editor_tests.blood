@@ -57,4 +57,22 @@ test "mouse placement and vertical motions use wrapped terminal columns" {
     assert wrapped.top == 3 && wrapped.cursor_row() == 3
     wrapped.scroll(false, 3)
     assert wrapped.top == 0 && wrapped.cursor_row() == 2
+
+    // Mac-native word and line cursor motions (Option+Arrows/Backspace, Cmd+Arrows).
+    let mac = Editor.new("def solve(value):\n    return value\n", .Python)
+    mac.layout(80)
+    assert mac.navigate(terminal.KEY_RIGHT, terminal.MOD_ALT, 4)
+    assert mac.selection.caret == 3
+    assert mac.navigate(terminal.KEY_RIGHT, terminal.MOD_ALT | terminal.MOD_SHIFT, 4)
+    assert mac.selected() == " solve"
+    assert mac.navigate(terminal.KEY_RIGHT, terminal.MOD_SUPER, 4)
+    assert mac.selection.caret == 17
+    assert mac.navigate(terminal.KEY_LEFT, terminal.MOD_SUPER, 4)
+    assert mac.selection.caret == 0
+    assert mac.navigate(terminal.KEY_DOWN, terminal.MOD_SUPER, 4)
+    assert mac.selection.caret == mac.doc.len()
+    assert mac.type_key(terminal.KEY_BACKSPACE, terminal.MOD_ALT)?
+    assert mac.doc.text() == "def solve(value):\n    return value"
+    assert mac.type_key(terminal.KEY_BACKSPACE, terminal.MOD_ALT)?
+    assert mac.doc.text() == "def solve(value):\n    return "
 }

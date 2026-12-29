@@ -7,7 +7,8 @@ priv fn input(mut w: Workspace, mut db: bsqlite.Database, ev: terminal.Event, rx
         .Key { code, kind, mods, .. } => {
             if kind == terminal.KEY_RELEASE { return false }
             w.last_input = w.tick
-            let key = if mods & terminal.MOD_CTRL != 0 && code >= 'A' && code <= 'Z' { code + 32 } else { code }
+            let mod_letter = (mods & (terminal.MOD_CTRL | terminal.MOD_SUPER)) != 0
+            let key = if mod_letter && code >= 'A' && code <= 'Z' { code + 32 } else { code }
             workspace_key(mut w, mut db, key, mods)?
             true
         }

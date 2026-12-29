@@ -125,12 +125,13 @@ test "profiles, shared settings, queue and editor drafts survive real process re
         assert history(mut db, profile.name)?.is_empty() && queue(mut db, profile.name)?.len() == 1
         let child = open_tui(root, [])?
         defer close_tui(move child)
-        let first = see(mut child, "F5 Run")?
+        let first = see(mut child, "^R Run")?
         assert first.contains("The cache that never forgets") && !first.contains("1 Reference")
         assert !first.contains("No checks yet.") && !first.contains("Unsaved")
         child.child.write_all(b"\x1bOQ")?
         let _ = see(mut child, "Hint 1")?
-        child.child.write_all(b"\x1b3\x1b[200~# draft\r\nassert solve({})\x1b[201~")?
+        // ^T switches directly from Code to Tests (no Alt/Fn keys needed on Mac).
+        child.child.write_all(b"\x14\x1b[200~# draft\r\nassert solve({})\x1b[201~")?
         let _ = see(mut child, "Unsaved")?
         child.child.write_all(b"\x13")?
         let _ = see(mut child, "Saved")?
@@ -143,24 +144,25 @@ test "profiles, shared settings, queue and editor drafts survive real process re
         assert recorded.contains("Used hints") && recorded.contains(saved[0].attempt.id)
         let resumed = open_tui(root, [])?
         defer close_tui(move resumed)
-        let next = see(mut resumed, "F5 Run")?
+        let next = see(mut resumed, "^R Run")?
         assert next.contains("Hint 1") && next.contains("def solve")
-        // Alt+S toggles Split view so both starter code and saved Tests draft show together.
-        resumed.child.write_all(b"\x1bs")?
+        // ^\ toggles Split view so both starter code and saved Tests draft show together.
+        resumed.child.write_all(b"\x1c")?
         let split_view = see(mut resumed, "# draft")?
         assert split_view.contains("def solve")
-        resumed.child.write_all(b"\x1bs")?
+        resumed.child.write_all(b"\x1c")?
         let _ = see(mut resumed, "Tabbed view")?
         // Resize below minimum, then to compact 68x22 tabbed workspace.
         resize_tui(mut resumed, 10, 40)?
         let _ = see(mut resumed, "Resize to at least 68 × 22")?
         resize_tui(mut resumed, 22, 68)?
         let _ = see(mut resumed, "The cache that never forgets")?
-        resumed.child.write_all(b"\x1b3")?
+        // ^T switches to Tests at 68x22; ^/ opens Shortcuts modal.
+        resumed.child.write_all(b"\x14")?
         let _ = see(mut resumed, "# draft")?
-        resumed.child.write_all(b"\x1b[21~")?
+        resumed.child.write_all(b"\x1f")?
         let guide = see(mut resumed, "Tab / Enter")?
-        assert guide.contains("Shortcuts") && guide.contains("Esc Close") && guide.contains("Ctrl+B")
+        assert guide.contains("Shortcuts") && guide.contains("Esc Close") && guide.contains("^B")
         resumed.child.write_all(b"\x1b")?
         let _ = see(mut resumed, "# draft")?
         // F4 confirms first reveal, then opens tabbed Solution modal.
@@ -174,8 +176,8 @@ test "profiles, shared settings, queue and editor drafts survive real process re
         let _ = see(mut resumed, "assert solve")?
         resumed.child.write_all(b"\x1b")?
         let _ = see(mut resumed, "# draft")?
-        // F7 opens the interactive History table modal without exposing raw attempt IDs.
-        resumed.child.write_all(b"\x1b[18~")?
+        // ^L opens the interactive History table modal without exposing raw attempt IDs.
+        resumed.child.write_all(b"\x0c")?
         let recent = see(mut resumed, "1 attempt")?
         assert recent.contains("History") && recent.contains("in progress") && !recent.contains(saved[0].attempt.id)
         resumed.child.write_all(b"\x1b")?
@@ -208,22 +210,22 @@ test "a missing runner keeps setup and retry visible after browsing history" {
         let t = open_tui(root, [], "vi", true)?
         defer close_tui(move t)
         let error = see(mut t, "spar setup")?
-        assert error.contains("F6 Retry") && !error.contains("F5 Run") && !error.contains("Alt+2")
-        t.child.write_all(b"\x1b[18~")?
+        assert error.contains("^N Retry") && !error.contains("^R Run") && !error.contains("Alt+2")
+        t.child.write_all(b"\x0c")?
         let _ = see(mut t, "No practice recorded yet.")?
         t.child.write_all(b"\x1b")?
         let restored = see(mut t, "spar setup")?
-        assert restored.contains("F6 Retry")
+        assert restored.contains("^N Retry")
         quit_tui(mut t)?
 
         let demo = open_tui(root, ["demo"], "vi", true)?
         defer close_tui(move demo)
-        let _ = see(mut demo, "F5 Run")?
+        let _ = see(mut demo, "^R Run")?
         resize_tui(mut demo, 22, 68)?
         let _ = see(mut demo, "The cache that never forgets")?
-        demo.child.write_all(b"\x1b[15~")?
+        demo.child.write_all(b"\x12")?
         let feedback = see(mut demo, "Install and start Docker, then run spar setup.")?
-        assert feedback.contains("Code") && feedback.contains("F5 Run")
+        assert feedback.contains("Code") && feedback.contains("^R Run")
         quit_tui(mut demo)?
     }
 }
@@ -239,30 +241,30 @@ test "offline CLI to real failed and passing checks, history and fresh revisit" 
         assert cli_ok(root, ["prepare", "--offline"])?.contains("1 validated")
         let child = open_tui(root, [])?
         defer close_tui(move child)
-        let _ = see(mut child, "F5 Run")?
-        child.child.write_all(b"\x1b[15~")?
+        let _ = see(mut child, "^R Run")?
+        child.child.write_all(b"\x12")?
         let _ = see(mut child, "Checking tests")?
         child.child.write_all(b"ignored while checking")?
         let failed = see(mut child, "4/6 passed", 45)?
         assert failed.contains("R2 · check 2") && failed.contains("Output")
         resize_tui(mut child, 22, 68)?
-        let compact = see(mut child, "Alt+O Output")?
+        let compact = see(mut child, "^O Output")?
         assert compact.contains("R2 · check 2") && !compact.contains("Traceback")
-        child.child.write_all(b"\x1bo")?
-        let logs = see(mut child, "Alt+O Results")?
+        child.child.write_all(b"\x0f")?
+        let logs = see(mut child, "^O Results")?
         assert logs.contains("Traceback")
-        child.child.write_all(b"\x1bo")?
+        child.child.write_all(b"\x0f")?
         let _ = see(mut child, "R2 · check 2")?
         child.child.write_all(b"\x1b")?
         let _ = see(mut child, "def solve")?
         let r = bundled(.Python, .Debug)
         child.child.write_all("\x01\x1b[200~${r.reference}\x1b[201~")?
         let _ = see(mut child, "Previous run")?
-        child.child.write_all("\x1b3\x1b[200~${r.reference_tests}\x1b[201~\x1bo")?
+        child.child.write_all("\x14\x1b[200~${r.reference_tests}\x1b[201~\x0f")?
         let _ = see(mut child, "Previous output")?
-        child.child.write_all(b"\x1b[15~")?
-        let done = see(mut child, "F6 Next", 60)?
-        assert done.contains("Rep complete") && !done.contains("F5 Run")
+        child.child.write_all(b"\x12")?
+        let done = see(mut child, "^N Next", 60)?
+        assert done.contains("Rep complete") && !done.contains("^R Run")
         quit_tui(mut child)?
         let observed = cli_ok(root, ["history"])?
         assert observed.contains("passed") && observed.contains("Independent")
@@ -272,7 +274,7 @@ test "offline CLI to real failed and passing checks, history and fresh revisit" 
         assert sessions.len() == 1 && sessions[0].attempt.code == r.reference
         let again = open_tui(root, ["revisit", sessions[0].attempt.id.clone()])?
         defer close_tui(move again)
-        let _ = see(mut again, "F5 Run")?
+        let _ = see(mut again, "^R Run")?
         quit_tui(mut again)?
         let after = history(mut db, "My practice")?
         assert after.len() == 2 && after[0].attempt.rep_id == sessions[0].attempt.rep_id
@@ -309,11 +311,11 @@ printf '# external edit\n' >> "$2"
         file_mode(editor, 0o700)?
         let t = open_tui(root, [], "\"$editor\" 'argument with spaces'")?
         defer close_tui(move t)
-        let _ = see(mut t, "F5 Run")?
+        let _ = see(mut t, "^R Run")?
         t.child.write_all(b"\x06solve\r")?
         let _ = see(mut t, "1 of 1")?
         t.child.write_all(b"\x1b")?
-        let _ = see(mut t, "F5 Run")?
+        let _ = see(mut t, "^R Run")?
         t.child.write_all(b"\x1b[200~renamed\x1b[201~")?
         let _ = see(mut t, "def renamed")?
         t.child.write_all(b"\x1a")?
@@ -351,7 +353,8 @@ printf '# external edit\n' >> "$2"
         let _ = see(mut t, "assert solve(value)")?
         t.child.write_all(b"\x1b[200~# regression\n\x1b[201~")?
         let _ = see(mut t, "# regression")?
-        t.child.write_all(b"\x1bOR")?
+        // ^E opens external editor (no F3 required on Mac).
+        t.child.write_all(b"\x05")?
         let _ = see(mut t, "External changes loaded and saved")?
         let before = history(mut db, profile.name)?
         assert before[0].attempt.code == debug.starter
@@ -360,7 +363,7 @@ printf '# external edit\n' >> "$2"
         let _ = see(mut t, "Replace this rep?")?
         t.child.write_all(b"3")?
         let _ = see(mut t, "Catch the expiration bug")?
-        t.child.write_all(b"\x1b2\x01\x1b[200~no edit allowed\x1b[201~")?
+        t.child.write_all(b"\x14\x01\x1b[200~no edit allowed\x1b[201~")?
         // Replace the second rep with 4 (Too easy) and advance to the third queued rep.
         t.child.write_all(b"\x1b[19~")?
         let replace = see(mut t, "Too easy")?
@@ -395,7 +398,7 @@ test "onboarding uses defaults and demo keeps its edits and assistance out of th
         let _ = see(mut preview, "Preview includes one rep")?
         preview.child.write_all(b"\x1bOQ")?
         let _ = see(mut preview, "Hint 1")?
-        preview.child.write_all(b"\x1b3\x1b[200~// preview only\x1b[201~")?
+        preview.child.write_all(b"\x14\x1b[200~// preview only\x1b[201~")?
         let _ = see(mut preview, "// preview only")?
         quit_tui(mut preview)?
         assert cli_ok(root, ["history"])?.contains("No practice recorded")
@@ -423,17 +426,27 @@ test "command palette, zen mode, honest toasts, live find, and clickable chrome 
         let t = open_tui(root, [])?
         defer close_tui(move t)
         let initial = see(mut t, "1 queued")?
-        assert initial.contains("Ctrl+K Commands") && initial.contains("Editing Code")
+        assert initial.contains("^K Commands") && initial.contains("Editing Code")
 
-        // Ctrl+B toggles Zen mode (hides Brief and shows + Brief restore chip), then restores.
+        // ^B toggles Zen mode (hides Brief and shows + Brief restore chip), then restores.
         t.child.write_all(b"\x02")?
         let zen = see(mut t, "+ Brief")?
         assert zen.contains("Zen mode")
         t.child.write_all(b"\x02")?
         let _ = see(mut t, "Brief visible.")?
 
-        // F2 reveals hints with a clear toast, and reports when all hints are shown.
-        t.child.write_all(b"\x1bOQ")?
+        // Clicking + Hint in Brief header reveals hints without needing Fn+F2 on Mac.
+        let clicked_hint = false
+        for row in 0..6 {
+            let line = t.screen.row_text(row)
+            if (try line.find("+ Hint")) is .Ok(col) {
+                let x = std.text.str_width(line[0..col]) + 1
+                t.child.write_all("\x1b[<0;$x;${row + 1}M\x1b[<0;$x;${row + 1}m")?
+                clicked_hint = true
+                break
+            }
+        }
+        assert clicked_hint
         let h1 = see(mut t, "Hint 1 of 3 revealed at top of Brief")?
         assert h1.contains("Hint 1 of 3")
         t.child.write_all(b"\x1bOQ\x1bOQ\x1bOQ")?
@@ -446,25 +459,25 @@ test "command palette, zen mode, honest toasts, live find, and clickable chrome 
         let no_sel = see(mut t, "Select text first")?
         assert !no_sel.contains("Action failed")
 
-        // Ctrl+K opens the fuzzy Command Palette; filter for Focus Tests and execute.
+        // ^K opens the fuzzy Command Palette; filter for Focus Tests and execute.
         t.child.write_all(b"\x0b")?
         let palette = see(mut t, "Type a command")?
         assert palette.contains("Commands") && palette.contains("Run checks") && palette.contains("Esc Close")
         t.child.write_all(b"focus tests\r")?
         let _ = see(mut t, "Editing Tests")?
 
-        // Ctrl+F names the target pane and updates live match counts.
+        // ^F names the target pane and updates live match counts.
         t.child.write_all(b"\x06missing")?
         let find_bar = see(mut t, "No matches")?
         assert find_bar.contains("Find in Tests")
         t.child.write_all(b"\x1b")?
-        let _ = see(mut t, "F5 Run")?
+        let _ = see(mut t, "^R Run")?
 
-        // Click the Ctrl+K Commands chip in the footer to reopen the palette and open History modal.
+        // Click the ^K Commands chip in the footer to reopen the palette and open History modal.
         let clicked = false
         let footer = t.screen.rows() - 1
         let line = t.screen.row_text(footer)
-        if (try line.find("Ctrl+K")) is .Ok(col) {
+        if (try line.find("^K")) is .Ok(col) {
             let x = std.text.str_width(line[0..col]) + 1
             let y = footer + 1
             t.child.write_all("\x1b[<0;$x;${y}M\x1b[<0;$x;${y}m")?

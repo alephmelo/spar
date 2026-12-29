@@ -1,5 +1,5 @@
 /// Shared command definitions, fuzzy command palette filtering (via `pkg/tui`),
-/// and click messages shared between keyboard shortcuts, the Ctrl+K palette,
+/// and click messages shared between keyboard shortcuts, the ^K palette,
 /// and clickable chrome buttons.
 namespace spar
 
@@ -13,6 +13,7 @@ pub enum Command {
     ReplaceRep
     PrepareRep
     ExternalEditor
+    ToggleEditorTab
     ToggleBrief
     ToggleSplit
     CloseResults
@@ -56,19 +57,19 @@ priv fn entry(command: Command, move spec: tui.CommandSpec) -> PaletteEntry {
 priv fn palette_entries(w: Workspace) -> Vec<PaletteEntry> {
     let items: Vec<PaletteEntry> = []
     if w.busy {
-        items.push(entry(.CancelJob, tui.CommandSpec { id: 1, title: "Cancel running job", hint: "Stop current check or preparation", shortcut: "Esc", group: "Practice" }))
-        items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 2, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "F10", group: "Help" }))
-        items.push(entry(.Quit, tui.CommandSpec { id: 3, title: "Save and quit", hint: "Exit Spar cleanly", shortcut: "Ctrl+Q", group: "Edit" }))
+        items.push(entry(.CancelJob, tui.CommandSpec { id: 1, title: "Cancel running job", hint: "Stop current check or preparation", shortcut: "Esc / ^C", group: "Practice" }))
+        items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 2, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "^/ / F10", group: "Help" }))
+        items.push(entry(.Quit, tui.CommandSpec { id: 3, title: "Save and quit", hint: "Exit Spar cleanly", shortcut: "^Q", group: "Edit" }))
         return move items
     }
     if w.session is .Some(s) {
         if w.done() {
             if !w.launch.demo {
                 let note = if w.queued > 0 { "${w.queued} queued" } else { "Generates next rep if queue is empty" }
-                items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Next exercise", hint: move note, shortcut: "F6", group: "Practice" }))
+                items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Next exercise", hint: move note, shortcut: "^N", group: "Practice" }))
             }
         } else {
-            items.push(entry(.RunChecks, tui.CommandSpec { id: 1, title: "Run checks", hint: "Grade Code and Tests in container", shortcut: "F5 / Ctrl+R", group: "Practice" }))
+            items.push(entry(.RunChecks, tui.CommandSpec { id: 1, title: "Run checks", hint: "Grade Code and Tests in container", shortcut: "^R", group: "Practice" }))
             let left = remaining(s.rep.hints.len(), s.attempt.hints)
             let hint_note = if left > 0 { "$left of ${s.rep.hints.len()} left · shown at top of Brief" }
                 else { "All ${s.rep.hints.len()} hints already shown in Brief" }
@@ -77,9 +78,9 @@ priv fn palette_entries(w: Workspace) -> Vec<PaletteEntry> {
         let sol_note = if s.attempt.viewed_solution || w.done() { "Open Solution modal (code, tests, explanation)" }
             else { "Counts as assisted practice" }
         items.push(entry(.ToggleSolution, tui.CommandSpec { id: 3, title: "Show solution", hint: move sol_note, shortcut: "F4", group: "Practice" }))
-        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 4, title: "Practice history", hint: "Browse recent attempts in table view", shortcut: "F7 / Alt+5", group: "Practice" }))
+        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 4, title: "Practice history", hint: "Browse recent attempts in table view", shortcut: "^L", group: "Practice" }))
         if !w.done() {
-            items.push(entry(.ExternalEditor, tui.CommandSpec { id: 5, title: "Open in external editor", hint: "Edit focused file in $$VISUAL / $$EDITOR", shortcut: "F3", group: "Edit" }))
+            items.push(entry(.ExternalEditor, tui.CommandSpec { id: 5, title: "Open in external editor", hint: "Edit focused file in $$VISUAL / $$EDITOR", shortcut: "^E", group: "Edit" }))
             items.push(entry(.ReplaceRep, tui.CommandSpec { id: 6, title: "Replace exercise", hint: "Skip and record feedback for next rep", shortcut: "F8", group: "Practice" }))
         }
         if !w.launch.demo {
@@ -87,33 +88,35 @@ priv fn palette_entries(w: Workspace) -> Vec<PaletteEntry> {
                 else { "Queue one rep in background · uses Codex allowance" }
             items.push(entry(.PrepareRep, tui.CommandSpec { id: 7, title: "Queue new rep (Codex)", hint: move qnote, shortcut: "F9", group: "Practice" }))
         }
+        let tab_title = if w.editor_tab == .Tests { "Switch to Code" } else { "Switch to Tests" }
+        items.push(entry(.ToggleEditorTab, tui.CommandSpec { id: 8, title: move tab_title, hint: "Flip between Code and Tests", shortcut: "^T", group: "Navigate" }))
         let split_title = if w.split_editors { "Switch to tabbed editor" } else { "Split Code and Tests" }
         let split_hint = if w.split_editors { "Show one full-height editor tab at a time" } else { "Show Code and Tests together" }
-        items.push(entry(.ToggleSplit, tui.CommandSpec { id: 8, title: move split_title, hint: move split_hint, shortcut: "Alt+S", group: "Layout" }))
+        items.push(entry(.ToggleSplit, tui.CommandSpec { id: 9, title: move split_title, hint: move split_hint, shortcut: "^\\", group: "Layout" }))
         let brief_title = if w.brief_hidden { "Show Brief panel" } else { "Hide Brief (Zen mode)" }
         let brief_hint = if w.brief_hidden { "Restore two-column workspace" } else { "Expand editor to full terminal width" }
-        items.push(entry(.ToggleBrief, tui.CommandSpec { id: 9, title: move brief_title, hint: move brief_hint, shortcut: "Ctrl+B", group: "Layout" }))
+        items.push(entry(.ToggleBrief, tui.CommandSpec { id: 10, title: move brief_title, hint: move brief_hint, shortcut: "^B", group: "Layout" }))
         if w.results_open {
-            items.push(entry(.CloseResults, tui.CommandSpec { id: 10, title: "Hide Results drawer", hint: "Reclaim full editor height", shortcut: "Esc", group: "Layout" }))
+            items.push(entry(.CloseResults, tui.CommandSpec { id: 11, title: "Hide Results drawer", hint: "Reclaim full editor height", shortcut: "Esc", group: "Layout" }))
         }
-        items.push(entry(.SaveDraft, tui.CommandSpec { id: 11, title: "Save draft", hint: "Persist Code and Tests now", shortcut: "Ctrl+S", group: "Edit" }))
+        items.push(entry(.SaveDraft, tui.CommandSpec { id: 12, title: "Save draft", hint: "Persist Code and Tests now", shortcut: "^S", group: "Edit" }))
         let find_target = if w.editor_tab == .Tests { "Tests" } else { "Code" }
-        items.push(entry(.FindInEditor, tui.CommandSpec { id: 12, title: "Find in $find_target", hint: "Search text in the active editor", shortcut: "Ctrl+F", group: "Edit" }))
+        items.push(entry(.FindInEditor, tui.CommandSpec { id: 13, title: "Find in $find_target", hint: "Search text in the active editor", shortcut: "^F", group: "Edit" }))
         let out_label = if w.results_open && w.results_tab == .Output { "Show Results" } else { "Show Output" }
         let out_note = if w.output.source.is_empty() { "Switch between check verdicts and diagnostics" }
             else { "Inspect diagnostics, tracebacks, and stdout" }
-        items.push(entry(.ToggleOutput, tui.CommandSpec { id: 13, title: move out_label, hint: move out_note, shortcut: "Alt+O / Ctrl+O", group: "Navigate" }))
-        items.push(entry(.FocusBrief, tui.CommandSpec { id: 14, title: "Focus Brief", hint: "Read specification, examples, and hints", shortcut: "Alt+1", group: "Navigate" }))
-        items.push(entry(.BriefTop, tui.CommandSpec { id: 15, title: "Scroll Brief to top", hint: "Jump to top of Brief and latest hint", shortcut: "F1", group: "Navigate" }))
-        items.push(entry(.FocusCode, tui.CommandSpec { id: 16, title: "Focus Code", hint: if s.rep.mode == .Test { "Read-only in Test mode" } else { "Edit solution code" }, shortcut: "Alt+2", group: "Navigate" }))
-        items.push(entry(.FocusTests, tui.CommandSpec { id: 17, title: "Focus Tests", hint: "Edit learner assertions", shortcut: "Alt+3", group: "Navigate" }))
-        items.push(entry(.FocusResults, tui.CommandSpec { id: 18, title: "Focus Results", hint: "Inspect check verdicts", shortcut: "Alt+4", group: "Navigate" }))
+        items.push(entry(.ToggleOutput, tui.CommandSpec { id: 14, title: move out_label, hint: move out_note, shortcut: "^O", group: "Navigate" }))
+        items.push(entry(.FocusBrief, tui.CommandSpec { id: 15, title: "Focus Brief", hint: "Read specification, examples, and hints", shortcut: "^U/^D scroll", group: "Navigate" }))
+        items.push(entry(.BriefTop, tui.CommandSpec { id: 16, title: "Scroll Brief to top", hint: "Jump to top of Brief and latest hint", shortcut: "F1", group: "Navigate" }))
+        items.push(entry(.FocusCode, tui.CommandSpec { id: 17, title: "Focus Code", hint: if s.rep.mode == .Test { "Read-only in Test mode" } else { "Edit solution code" }, shortcut: "^T", group: "Navigate" }))
+        items.push(entry(.FocusTests, tui.CommandSpec { id: 18, title: "Focus Tests", hint: "Edit learner assertions", shortcut: "^T", group: "Navigate" }))
+        items.push(entry(.FocusResults, tui.CommandSpec { id: 19, title: "Focus Results", hint: "Inspect check verdicts", shortcut: "^O", group: "Navigate" }))
     } else {
-        items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Retry preparation", hint: "Open queued rep or prepare a new one", shortcut: "F6", group: "Practice" }))
-        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 2, title: "Practice history", hint: "Browse recent attempts in table view", shortcut: "F7 / Alt+5", group: "Practice" }))
+        items.push(entry(.NextRep, tui.CommandSpec { id: 1, title: "Retry preparation", hint: "Open queued rep or prepare a new one", shortcut: "^N", group: "Practice" }))
+        items.push(entry(.ToggleHistory, tui.CommandSpec { id: 2, title: "Practice history", hint: "Browse recent attempts in table view", shortcut: "^L", group: "Practice" }))
     }
-    items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 19, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "F10", group: "Help" }))
-    items.push(entry(.Quit, tui.CommandSpec { id: 20, title: "Save and quit", hint: "Save draft and exit Spar", shortcut: "Ctrl+Q", group: "Edit" }))
+    items.push(entry(.ShowShortcuts, tui.CommandSpec { id: 20, title: "Shortcuts", hint: "View all keyboard and mouse controls", shortcut: "^/", group: "Help" }))
+    items.push(entry(.Quit, tui.CommandSpec { id: 21, title: "Save and quit", hint: "Save draft and exit Spar", shortcut: "^Q", group: "Edit" }))
     move items
 }
 
@@ -187,7 +190,7 @@ priv fn execute_command(mut w: Workspace, mut db: bsqlite.Database, cmd: Command
         }
         .NextRep => {
             if w.done() { w.next(mut db)? }
-            else { w.notify(.Info, "Pass checks (F5) or replace this rep (F8) before starting the next.") }
+            else { w.notify(.Info, "Pass checks (^R) or replace this rep (^K replace) first.") }
         }
         .ToggleSolution => {
             if prev_modal == .SolutionView {
@@ -211,6 +214,16 @@ priv fn execute_command(mut w: Workspace, mut db: bsqlite.Database, cmd: Command
                 w.request = .External
             }
         }
+        .ToggleEditorTab => {
+            let next: Pane = if w.focus == .Code { .Tests }
+                else if w.focus == .Tests { .Code }
+                else if w.editor_tab == .Tests { .Code }
+                else { .Tests }
+            w.focus_pane(next)
+            if next == .Code && w.session is .Some(s) && s.rep.mode == .Test {
+                w.notify(.Info, "Viewing Code (read-only in Test mode · ^T for Tests).")
+            }
+        }
         .ToggleBrief => {
             w.brief_hidden = !w.brief_hidden
             if w.brief_hidden {
@@ -218,7 +231,7 @@ priv fn execute_command(mut w: Workspace, mut db: bsqlite.Database, cmd: Command
                     let tab = w.editor_tab
                     w.focus_pane(tab)
                 }
-                w.notify(.Info, "Zen mode — Brief hidden (Ctrl+B to restore).")
+                w.notify(.Info, "Zen mode — Brief hidden (^B to restore).")
             } else {
                 w.notify(.Info, "Brief visible.")
             }
@@ -243,14 +256,14 @@ priv fn execute_command(mut w: Workspace, mut db: bsqlite.Database, cmd: Command
         .FocusCode => {
             w.focus_pane(.Code)
             if w.session is .Some(s) && s.rep.mode == .Test {
-                w.notify(.Info, "Viewing Code (read-only in Test mode).")
+                w.notify(.Info, "Viewing Code (read-only in Test mode · ^T for Tests).")
             }
         }
         .FocusTests => w.focus_pane(.Tests)
         .FocusResults => {
             w.focus_pane(.Results)
             if w.detail == .Checks && w.result.is_none() {
-                w.notify(.Info, "No checks run yet — press F5 or Ctrl+R to run.")
+                w.notify(.Info, "No checks run yet — press ^R to run.")
             }
         }
         .ToggleOutput => {

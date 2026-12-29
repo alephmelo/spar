@@ -5,9 +5,9 @@ test "read-only examples adapt to width without changing the JSON or leaking hin
     let session = Session { rep: r.clone(), attempt: Attempt { id: "", rep_id: "", profile: "", code: r.starter.clone() } }
     let a = Article {}
     a.set(brief(session))
-    a.layout(80, .Python, true)
+    a.layout(80, .Python, .Brief)
     let wide = a.rows.len()
-    a.layout(32, .Python, true)
+    a.layout(32, .Python, .Brief)
     assert a.rows.len() > wide
     assert a.source.starts_with(r.brief) && !a.source.contains(r.hints[0]) && !a.source.contains(r.reference)
     assert a.source.find("Requirements")? < a.source.find("Example 1")?
@@ -16,7 +16,7 @@ test "read-only examples adapt to width without changing the JSON or leaking hin
     assert text.contains("\n") && text.contains(r#"{"key": "tea", "created": 10, "ttl": 5}"#)
     assert std.json.Value.parse(text)? == json
     a.set("Use `solve(x)` or ``a`b``.\n```py\nprint(42)\n```")
-    a.layout(80, .Python, true)
+    a.layout(80, .Python, .Brief)
     assert a.rows.len() == 2
 }
 
@@ -33,4 +33,47 @@ test "feedback orders failures first, links requirements and removes terminal co
     let a = Article {}
     a.set(output)
     assert a.source.contains("red") && a.source.contains("Not equal") && !a.source.contains("[31m")
+}
+
+priv fn has_piece(row: RichRow, needle: str, tone: syntax.Tone) -> bool {
+    for p in row.pieces {
+        if p.text.contains(needle) && p.tone == tone { return true }
+    }
+    false
+}
+
+test "output diagnostics highlight tracebacks, embedded code, errors, stack frames, and diffs" {
+    let py = Article {}
+    py.set(r#"R1 · Returning silence has its own duration
+Traceback (most recent call last):
+  File "/rep/solution.py", line 3, in solve
+    for char in value:
+                      ^
+IndentationError: expected an indented block after 'for' statement on line 3
+
+R2 · Another check · stderr
+Module could not load"#)
+    py.layout(100, .Python, .Output)
+    assert has_piece(py.rows[0], "R1", .Type) && has_piece(py.rows[0], "Returning silence", .Info)
+    assert has_piece(py.rows[1], "Traceback", .Deletion)
+    assert has_piece(py.rows[2], "\"/rep/solution.py\"", .Type) && has_piece(py.rows[2], "3", .Number) && has_piece(py.rows[2], "solve", .Function)
+    assert has_piece(py.rows[3], "for", .Keyword) && has_piece(py.rows[3], "in", .Keyword)
+    assert has_piece(py.rows[4], "^", .Deletion)
+    assert has_piece(py.rows[5], "IndentationError:", .Deletion) && has_piece(py.rows[5], "'for'", .StringLit) && has_piece(py.rows[5], "3", .Number)
+    assert has_piece(py.rows[7], "stderr", .Deletion)
+    assert has_piece(py.rows[8], "Module could not load", .Comment)
+
+    let ts = Article {}
+    ts.set(r#"R1 · Expiry check
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
++ [ 'a' ]
+- []
+    at solve (file:///rep/solution.ts:4:10)"#)
+    ts.layout(100, .Typescript, .Output)
+    assert has_piece(ts.rows[1], "AssertionError [ERR_ASSERTION]:", .Deletion)
+    assert has_piece(ts.rows[2], "+ actual", .Addition) && has_piece(ts.rows[2], "- expected", .Deletion)
+    assert has_piece(ts.rows[3], "+ [ 'a' ]", .Addition)
+    assert has_piece(ts.rows[4], "- []", .Deletion)
+    assert has_piece(ts.rows[5], "solve", .Function) && has_piece(ts.rows[5], "file:///rep/solution.ts", .Type) && has_piece(ts.rows[5], ":4:10", .Number)
 }

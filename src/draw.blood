@@ -1,10 +1,143 @@
-/// Renders Spar using Anomaly's `pkg/tui` declarative layout engine, OKLCH
-/// surface tokens, rounded cards, interactive tables, progress bars, buttons,
-/// dimmed-backdrop modals, and clipped syntax-highlighted canvases.
+/// Renders Spar using Anomaly's `pkg/tui` declarative layout engine, a vivid
+/// multi-tone color palette (quantized automatically for Truecolor/C256/C16),
+/// rounded cards, interactive tables, progress bars, primary buttons,
+/// dimmed-backdrop modals, and 12-color syntax-highlighted canvases.
 namespace spar
 
 priv fn default_look() -> terminal.Look {
     terminal.Look { theme: ui.tokens.Theme.Dark, depth: std.sys.ColorDepth.Truecolor }
+}
+
+priv fn rgb(r: u8, g: u8, b: u8) -> ui.tokens.PackedColor {
+    ui.tokens.PackedColor.from_raw(terminal.pack_color(.Rgb { r, g, b }))
+}
+
+priv struct SparColors {
+    card_idle: ui.tokens.PackedColor
+    brand: ui.tokens.PackedColor
+    pill_blue: ui.tokens.PackedColor
+    pill_amber: ui.tokens.PackedColor
+    pill_green: ui.tokens.PackedColor
+    pill_red: ui.tokens.PackedColor
+    kw: ui.tokens.PackedColor
+    func: ui.tokens.PackedColor
+    ty: ui.tokens.PackedColor
+    str_lit: ui.tokens.PackedColor
+    num: ui.tokens.PackedColor
+    prop: ui.tokens.PackedColor
+    param: ui.tokens.PackedColor
+    op: ui.tokens.PackedColor
+    punct: ui.tokens.PackedColor
+    comment: ui.tokens.PackedColor
+    heading: ui.tokens.PackedColor
+}
+
+priv fn resolve_palette(look: terminal.Look) -> (tui.Theme, SparColors) {
+    let base = tui.Theme.from_ground(look.theme, look.depth, look.ground)
+    if look.depth == .Mono || look.depth == .C16 {
+        let fallback = SparColors {
+            card_idle: base.base,
+            brand: base.accent.foreground,
+            pill_blue: base.selected,
+            pill_amber: base.selected,
+            pill_green: base.selected,
+            pill_red: base.selected,
+            kw: base.link.foreground,
+            func: base.link.foreground,
+            ty: base.link.foreground,
+            str_lit: base.ok.foreground,
+            num: base.warn.foreground,
+            prop: base.text.foreground,
+            param: base.text.foreground,
+            op: base.quiet.foreground,
+            punct: base.quiet.foreground,
+            comment: base.quiet.foreground,
+            heading: base.link.foreground,
+        }
+        return (move base, move fallback)
+    }
+    if look.theme is .Light {
+        let th = tui.Theme {
+            sunken: rgb(232, 237, 245),
+            base: rgb(250, 252, 255),
+            raised: rgb(224, 231, 242),
+            overlay: rgb(246, 249, 254),
+            selected: rgb(210, 224, 248),
+            text: tui.InkPen { foreground: rgb(28, 37, 54), attributes: 0 },
+            title: tui.InkPen { foreground: rgb(15, 23, 42), attributes: ui.tokens.ATTR_BOLD },
+            quiet: tui.InkPen { foreground: rgb(82, 97, 122), attributes: 0 },
+            faint: tui.InkPen { foreground: rgb(125, 139, 163), attributes: 0 },
+            accent: tui.InkPen { foreground: rgb(37, 99, 235), attributes: 0 },
+            link: tui.InkPen { foreground: rgb(2, 132, 199), attributes: 0 },
+            ok: tui.InkPen { foreground: rgb(21, 128, 61), attributes: 0 },
+            warn: tui.InkPen { foreground: rgb(180, 83, 9), attributes: 0 },
+            danger: tui.InkPen { foreground: rgb(220, 38, 38), attributes: 0 },
+            border: rgb(186, 199, 220),
+            border_focus: rgb(37, 99, 235),
+            depth: look.depth,
+            mode: look.theme,
+        }
+        let sc = SparColors {
+            card_idle: rgb(242, 246, 252),
+            brand: rgb(225, 29, 72),
+            pill_blue: rgb(219, 234, 254),
+            pill_amber: rgb(254, 243, 199),
+            pill_green: rgb(220, 252, 231),
+            pill_red: rgb(254, 226, 226),
+            kw: rgb(124, 58, 237),
+            func: rgb(37, 99, 235),
+            ty: rgb(13, 148, 136),
+            str_lit: rgb(22, 163, 74),
+            num: rgb(217, 119, 6),
+            prop: rgb(2, 132, 199),
+            param: rgb(180, 83, 9),
+            op: rgb(14, 116, 144),
+            punct: rgb(100, 116, 139),
+            comment: rgb(130, 145, 168),
+            heading: rgb(37, 99, 235),
+        }
+        return (move th, move sc)
+    }
+    let th = tui.Theme {
+        sunken: rgb(11, 15, 23),
+        base: rgb(20, 28, 43),
+        raised: rgb(28, 37, 56),
+        overlay: rgb(24, 33, 51),
+        selected: rgb(38, 53, 82),
+        text: tui.InkPen { foreground: rgb(220, 227, 240), attributes: 0 },
+        title: tui.InkPen { foreground: rgb(241, 245, 249), attributes: ui.tokens.ATTR_BOLD },
+        quiet: tui.InkPen { foreground: rgb(148, 163, 184), attributes: 0 },
+        faint: tui.InkPen { foreground: rgb(100, 116, 139), attributes: 0 },
+        accent: tui.InkPen { foreground: rgb(122, 162, 247), attributes: 0 },
+        link: tui.InkPen { foreground: rgb(125, 207, 255), attributes: 0 },
+        ok: tui.InkPen { foreground: rgb(126, 231, 135), attributes: 0 },
+        warn: tui.InkPen { foreground: rgb(245, 194, 107), attributes: 0 },
+        danger: tui.InkPen { foreground: rgb(255, 123, 114), attributes: 0 },
+        border: rgb(50, 66, 96),
+        border_focus: rgb(122, 162, 247),
+        depth: look.depth,
+        mode: look.theme,
+    }
+    let sc = SparColors {
+        card_idle: rgb(16, 22, 34),
+        brand: rgb(255, 107, 129),
+        pill_blue: rgb(27, 49, 82),
+        pill_amber: rgb(56, 41, 20),
+        pill_green: rgb(20, 51, 36),
+        pill_red: rgb(61, 29, 38),
+        kw: rgb(187, 154, 247),
+        func: rgb(122, 162, 247),
+        ty: rgb(42, 195, 222),
+        str_lit: rgb(158, 206, 106),
+        num: rgb(255, 158, 100),
+        prop: rgb(125, 207, 255),
+        param: rgb(224, 175, 104),
+        op: rgb(137, 221, 255),
+        punct: rgb(136, 150, 179),
+        comment: rgb(98, 112, 143),
+        heading: rgb(125, 207, 255),
+    }
+    (move th, move sc)
 }
 
 priv fn pen_style(pen: tui.InkPen, bg: ui.tokens.PackedColor, extra: u16 = 0) -> terminal.Style {
@@ -29,11 +162,11 @@ priv fn toast_icon(kind: tui.kit.ToastKind) -> str {
     }
 }
 
-priv fn mode_pen(mode: Mode, th: tui.Theme) -> tui.InkPen {
+priv fn mode_colors(mode: Mode, th: tui.Theme, sc: SparColors) -> (ui.tokens.PackedColor, ui.tokens.PackedColor) {
     match mode {
-        .Build => th.link
-        .Debug => th.warn
-        .Test => th.ok
+        .Build => (th.link.foreground, sc.pill_blue)
+        .Debug => (th.warn.foreground, sc.pill_amber)
+        .Test => (th.ok.foreground, sc.pill_green)
     }
 }
 
@@ -41,24 +174,31 @@ priv fn selected_style(th: tui.Theme) -> terminal.Style {
     if th.depth == .Mono || th.depth == .C16 {
         return terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_REVERSE }
     }
-    tui.to_term_style(th.sunken, th.link.foreground, ui.tokens.ATTR_BOLD)
+    tui.to_term_style(th.sunken, th.accent.foreground, ui.tokens.ATTR_BOLD)
 }
 
-priv fn search_match_style(th: tui.Theme) -> terminal.Style {
+priv fn search_match_style(th: tui.Theme, sc: SparColors) -> terminal.Style {
     if th.depth == .Mono || th.depth == .C16 {
         return terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_UNDERLINE }
     }
-    tui.to_term_style(th.warn.foreground, th.overlay, ui.tokens.ATTR_BOLD | ui.tokens.ATTR_UNDERLINE)
+    tui.to_term_style(th.warn.foreground, sc.pill_amber, ui.tokens.ATTR_BOLD | ui.tokens.ATTR_UNDERLINE)
 }
 
-priv fn syntax_style(t: syntax.Tone, th: tui.Theme, bg: ui.tokens.PackedColor) -> terminal.Style {
+priv fn syntax_style(t: syntax.Tone, th: tui.Theme, sc: SparColors, bg: ui.tokens.PackedColor) -> terminal.Style {
     match t {
-        .Keyword | .Info => pen_style(th.link, bg, ui.tokens.ATTR_BOLD)
-        .Function | .Type => pen_style(th.link, bg)
-        .StringLit => pen_style(th.ok, bg)
-        .Constant | .Number => pen_style(th.warn, bg)
-        .Punctuation | .Operator => pen_style(th.quiet, bg)
-        .Comment => pen_style(th.quiet, bg, ui.tokens.ATTR_ITALIC)
+        .Keyword => tui.to_term_style(sc.kw, bg, ui.tokens.ATTR_BOLD)
+        .Info => tui.to_term_style(sc.heading, bg, ui.tokens.ATTR_BOLD)
+        .Function => tui.to_term_style(sc.func, bg, 0)
+        .Type => tui.to_term_style(sc.ty, bg, 0)
+        .StringLit => tui.to_term_style(sc.str_lit, bg, 0)
+        .Constant | .Number => tui.to_term_style(sc.num, bg, 0)
+        .Property => tui.to_term_style(sc.prop, bg, 0)
+        .Parameter => tui.to_term_style(sc.param, bg, ui.tokens.ATTR_ITALIC)
+        .Operator => tui.to_term_style(sc.op, bg, 0)
+        .Punctuation => tui.to_term_style(sc.punct, bg, 0)
+        .Comment => tui.to_term_style(sc.comment, bg, ui.tokens.ATTR_ITALIC)
+        .Addition => pen_style(th.ok, bg)
+        .Deletion => pen_style(th.danger, bg, ui.tokens.ATTR_BOLD)
         _ => pen_style(th.text, bg)
     }
 }
@@ -96,8 +236,12 @@ priv fn draw_scrollbar(mut g: terminal.Grid, a: ui.tokens.Area, top: u64, total:
     }
 }
 
+priv fn is_req_id_prefix(text: str) -> bool {
+    text.len() >= 4 && text.byte(0) == 'R' && text.byte(1) >= '0' && text.byte(1) <= '9' && text.byte(2) == ' '
+}
+
 priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, lang: Language,
-    focus: bool, markup: bool, th: tui.Theme, bg: ui.tokens.PackedColor,
+    focus: bool, kind: DocKind, th: tui.Theme, sc: SparColors, bg: ui.tokens.PackedColor,
     semantic_checks: bool = false, empty: str = "") {
     if a.is_empty() || a.w == 0 || a.h == 0 { return }
     terminal.push_clip(mut g, a)
@@ -105,7 +249,7 @@ priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, 
     terminal.clear_rect(mut g, a, pen_style(th.text, bg))
     let height = a.h.to_u64()
     let content_w = if a.w.to_u64() > 4 { a.w.to_u64() - 2 } else { std.num.max(1, remaining(a.w.to_u64(), 1)) }
-    doc.layout(content_w, lang, markup)
+    doc.layout(content_w, lang, kind)
     let total = doc.rows.len()
     doc.top = std.num.min(doc.top, remaining(total, height))
     let end = std.num.min(doc.top + height, total)
@@ -114,26 +258,42 @@ priv fn draw_article(mut g: terminal.Grid, mut doc: Article, a: ui.tokens.Area, 
         label(mut g, a.x.to_u64(), a.y.to_u64(), content_w, empty, pen_style(th.quiet, bg))
         return
     }
+    let markup = kind == .Brief
     for i in doc.top..end {
         let x = a.x.to_u64()
         let y = a.y.to_u64() + i - doc.top
         let row_bg = bg
         let first_text = if doc.rows[i].pieces.is_empty() { "" } else { doc.rows[i].pieces[0].text }
         let is_hint_heading = markup && first_text.starts_with("Hint ")
+        let is_io_label = markup && (first_text == "Input:" || first_text == "Output:")
         if is_hint_heading {
-            row_bg = th.raised
+            row_bg = sc.pill_amber
             terminal.clear_rect(mut g, rect(a.x.to_u64(), y, content_w, 1), pen_style(th.warn, row_bg))
         }
+        let first_piece = true
         for part in doc.rows[i].pieces {
+            if markup && first_piece && is_req_id_prefix(part.text) {
+                let id_part: view str = part.text[0..2]
+                let rest: view str = part.text[2..part.text.len()]
+                x = terminal.put_str_clipped(mut g, x, y, remaining(right, x), id_part.to_owned(),
+                    tui.to_term_style(sc.ty, row_bg, ui.tokens.ATTR_BOLD))
+                x = terminal.put_str_clipped(mut g, x, y, remaining(right, x), rest.to_owned(),
+                    syntax_style(part.tone, th, sc, row_bg))
+                first_piece = false
+                continue
+            }
+            first_piece = false
             let st = if is_hint_heading {
                 pen_style(th.warn, row_bg, ui.tokens.ATTR_BOLD)
+            } else if is_io_label {
+                tui.to_term_style(sc.kw, row_bg, ui.tokens.ATTR_BOLD)
             } else if semantic_checks {
                 if part.text.starts_with("✓") { pen_style(th.ok, row_bg, ui.tokens.ATTR_BOLD) }
                 else if part.text.starts_with("×") || part.text.starts_with("!") { pen_style(th.danger, row_bg, ui.tokens.ATTR_BOLD) }
                 else if part.text.starts_with("   ") { pen_style(th.quiet, row_bg) }
                 else { pen_style(th.text, row_bg) }
             } else {
-                syntax_style(part.tone, th, row_bg)
+                syntax_style(part.tone, th, sc, row_bg)
             }
             x = terminal.put_str_clipped(mut g, x, y, remaining(right, x), part.text, st)
         }
@@ -159,7 +319,7 @@ priv fn next_match_range(s: str, query: str, at: u64, limit: u64) -> Option<(u64
 // Split syntax runs at selection and live-search match boundaries. The same
 // byte positions drive drawing, hit-testing, wrapping, and the terminal cursor.
 priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y: u64, right: u64,
-    th: tui.Theme, row_bg: ui.tokens.PackedColor, query: str) {
+    th: tui.Theme, sc: SparColors, row_bg: ui.tokens.PackedColor, query: str) {
     let s = e.doc.text()
     let x = left
     let at = r.start
@@ -171,12 +331,12 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
         if token < e.tokens.len() {
             let span = e.tokens[token]
             if span.start > at { end = std.num.min(end, span.start) }
-            else { end = std.num.min(end, span.end); style = syntax_style(span.tone, th, row_bg) }
+            else { end = std.num.min(end, span.end); style = syntax_style(span.tone, th, sc, row_bg) }
         }
         if !query.is_empty() {
             if next_match_range(s, query, at, r.end) is .Some((ms, me)) {
                 if at < ms { end = std.num.min(end, ms) }
-                else if at < me { end = std.num.min(end, me); style = search_match_style(th) }
+                else if at < me { end = std.num.min(end, me); style = search_match_style(th, sc) }
             }
         }
         if at < e.selection.start() { end = std.num.min(end, e.selection.start()) }
@@ -193,7 +353,7 @@ priv fn draw_code_row(mut g: terminal.Grid, e: Editor, r: CodeRow, left: u64, y:
 }
 
 priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area,
-    focus: bool, cursor: bool, placeholder: str, th: tui.Theme, bg: ui.tokens.PackedColor, query: str) {
+    focus: bool, cursor: bool, placeholder: str, th: tui.Theme, sc: SparColors, bg: ui.tokens.PackedColor, query: str) {
     let gutter_size = gutter(e)
     if a.is_empty() || a.h == 0 || a.w.to_u64() <= gutter_size + 1 { return }
     terminal.push_clip(mut g, a)
@@ -222,7 +382,7 @@ priv fn draw_editor(mut g: terminal.Grid, mut e: Editor, a: ui.tokens.Area,
             right_label(mut g, left - 1, y, gutter_size - 1, "${r.number}",
                 pen_style(num_pen, row_bg, if active_line { ui.tokens.ATTR_BOLD } else { 0 }))
         }
-        draw_code_row(mut g, e, r, left, y, right, th, row_bg, query)
+        draw_code_row(mut g, e, r, left, y, right, th, sc, row_bg, query)
         if e.doc.len() == 0 { label(mut g, left, y, remaining(right, left), placeholder, pen_style(th.faint, row_bg)) }
         if cursor && i == row {
             let x = left + cell_width(e.doc.text(), r.start, caret)
@@ -302,12 +462,12 @@ priv fn cursor_label(e: Editor) -> str {
 priv fn focus_location(w: Workspace) -> str {
     let .Some(s) = w.session else { return "" }
     match w.focus {
-        .Brief => "Reading Brief · Alt+↑/↓ scroll · Alt+2 Code · Ctrl+B Zen"
-        .Code => if s.rep.mode == .Test { "Viewing Code (read-only) · Alt+3 Tests to write assertions" }
-            else { "Editing Code · F5 run · Alt+S split · Ctrl+K commands" }
-        .Tests => "Editing Tests · F5 run · Alt+S split · Ctrl+K commands"
-        .Results => "Viewing Results · Alt+O Output · Esc back to editor"
-        .Output => "Viewing Output · Alt+O Results · Esc back to editor"
+        .Brief => "Reading Brief · j/k scroll · h hint · c Code · t Tests · ^B Zen"
+        .Code => if s.rep.mode == .Test { "Viewing Code (read-only) · ^T switch to Tests · ^K commands" }
+            else { "Editing Code · ^R run · ^T Tests · ^U/^D Brief · ^K commands" }
+        .Tests => "Editing Tests · ^R run · ^T Code · ^U/^D Brief · ^K commands"
+        .Results => "Viewing Results · ^O Output · Esc back to editor"
+        .Output => "Viewing Output · ^O Results · Esc back to editor"
     }
 }
 
@@ -406,8 +566,8 @@ priv fn snapshot_chrome(w: Workspace, cols: u64) -> Chrome {
 priv fn tab_item(mut v: tui.View<UiClick>, key_id: str, label_text: str, active: bool, focused: bool,
     bg: ui.tokens.PackedColor, th: tui.Theme, move click: UiClick) {
     let tab_bg = if active { th.selected } else { bg }
-    let fg = if active && focused { th.title.foreground }
-        else if active { th.text.foreground }
+    let fg = if active && focused { th.accent.foreground }
+        else if active { th.title.foreground }
         else { th.quiet.foreground }
     v.row_keyed(key_id, tui.Box {
         height: .Fixed { cells: 1 },
@@ -436,11 +596,11 @@ priv fn ghost_chip(mut v: tui.View<UiClick>, key_id: str, label_text: str, fg: u
     v.on_click(move click)
 }
 
-priv fn primary_button(mut v: tui.View<UiClick>, key_id: str, label_text: str, cmd: Command, th: tui.Theme) {
+priv fn primary_button(mut v: tui.View<UiClick>, key_id: str, label_text: str, cmd: Command,
+    th: tui.Theme, fill_fg: ui.tokens.PackedColor) {
     let mono_like = th.depth == .Mono || th.depth == .C16
-    let bg = if mono_like { ui.tokens.PackedColor.default() } else { th.accent.foreground }
-    let fg = if mono_like { ui.tokens.PackedColor.default() }
-        else if !th.base.is_default() { th.base } else { th.sunken }
+    let bg = if mono_like { ui.tokens.PackedColor.default() } else { fill_fg }
+    let fg = if mono_like { ui.tokens.PackedColor.default() } else { th.sunken }
     v.button(key_id, label_text, .RunCommand(cmd), tui.ButtonOptions {
         foreground: fg,
         background: bg,
@@ -457,16 +617,16 @@ priv fn action_chip(mut v: tui.View<UiClick>, key_id: str, shortcut: str, label_
         background: th.raised,
         hover_background: th.selected,
     }) { mut v =>
-        v.rich(tui.TextOptions { background: th.raised }) { mut v =>
+        v.rich(tui.TextOptions {}) { mut v =>
             v.span(shortcut, tui.Style { foreground: th.link.foreground, bold: true })
             v.span(" ", tui.Style { foreground: th.quiet.foreground })
-            v.span(label_text, tui.Style { foreground: th.quiet.foreground })
+            v.span(label_text, tui.Style { foreground: th.text.foreground })
         }
     }
     v.on_click(.RunCommand(cmd))
 }
 
-priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64) {
+priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, sc: SparColors, cols: u64) {
     v.row_keyed("header", tui.Box {
         width: .Fill,
         height: .Fixed { cells: 1 },
@@ -474,33 +634,34 @@ priv fn build_header(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u
         background: th.raised,
         padding: tui.Insets.x(1),
     }) { mut v =>
-        v.text("◆", tui.TextOptions { foreground: th.accent.foreground, bold: true })
+        v.text("◆", tui.TextOptions { foreground: sc.brand, bold: true })
         v.text_untrusted(c.title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fill })
         if !c.mode_text.is_empty() {
-            let mp = mode_pen(c.mode, th)
-            v.badge(c.mode_text, tui.Style { foreground: mp.foreground, background: th.selected, bold: true })
+            let (mfg, mbg) = mode_colors(c.mode, th, sc)
+            v.badge(c.mode_text, tui.Style { foreground: mfg, background: mbg, bold: true })
         }
         if cols >= 88 {
             v.text(c.meta, tui.TextOptions { foreground: th.quiet.foreground })
         }
         if !c.assist.is_empty() && cols >= 80 {
-            let ap = if c.assist_ok { th.ok } else { th.warn }
-            v.badge(c.assist, tui.Style { foreground: ap.foreground, background: th.selected, bold: c.assist_ok })
+            let afg = if c.assist_ok { th.ok.foreground } else { th.warn.foreground }
+            let abg = if c.assist_ok { sc.pill_green } else { sc.pill_amber }
+            v.badge(c.assist, tui.Style { foreground: afg, background: abg, bold: c.assist_ok })
         }
         if c.queued > 0 && !c.demo {
             v.row_keyed("queue-pill", tui.Box { height: .Fixed { cells: 1 }, background: th.raised, hover_background: th.selected }) { mut v =>
-                v.badge("${c.queued} queued", tui.Style { foreground: th.link.foreground, background: th.selected, bold: true })
+                v.badge("${c.queued} queued", tui.Style { foreground: th.link.foreground, background: sc.pill_blue, bold: true })
             }
             v.on_click(.RunCommand(.PrepareRep))
         }
         if c.demo {
             let badge_text = if cols >= 96 { c.context.clone() } else { "Preview" }
-            v.text(badge_text, tui.TextOptions { foreground: th.warn.foreground })
+            v.badge(badge_text, tui.Style { foreground: th.warn.foreground, background: sc.pill_amber })
         } else if cols >= 108 {
-            v.text_untrusted(c.context, tui.TextOptions { foreground: th.faint.foreground })
+            v.text_untrusted(c.context, tui.TextOptions { foreground: th.quiet.foreground })
         }
         if !c.timer.is_empty() {
-            v.text(c.timer, tui.TextOptions { foreground: th.quiet.foreground })
+            v.text(c.timer, tui.TextOptions { foreground: th.accent.foreground, bold: true })
         }
     }
 }
@@ -520,8 +681,8 @@ priv fn build_empty_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
             v.text(title, tui.TextOptions { foreground: title_fg, bold: true, width: .Fill })
             if !c.busy {
-                primary_button(mut v, "empty-retry", "F6 Retry", .NextRep, th)
-                ghost_chip(mut v, "empty-hist", "F7 History", th.link.foreground, th.base, th, .RunCommand(.ToggleHistory), true)
+                primary_button(mut v, "empty-retry", "^N Retry", .NextRep, th, th.accent.foreground)
+                ghost_chip(mut v, "empty-hist", "^L History", th.link.foreground, th.base, th, .RunCommand(.ToggleHistory), true)
             }
         }
         v.divider(tui.DividerOptions { foreground: border_fg, border: .Single })
@@ -529,13 +690,13 @@ priv fn build_empty_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
     }
 }
 
-priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, sc: SparColors) {
     let focused = c.focus == .Results || c.focus == .Output
     let border_fg = if c.detail == .Failure { th.danger.foreground }
         else if c.done && !c.stale { th.ok.foreground }
         else if focused { th.border_focus }
         else { th.border }
-    let bg = th.base
+    let bg = if focused { th.base } else { sc.card_idle }
     let pct: u8 = if focused { 44 } else { 36 }
     let res_label = if c.detail == .Failure { "Error" }
         else if c.stale { "Previous run" }
@@ -561,6 +722,7 @@ priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
             if c.detail == .Checks && c.checks_total > 0 {
                 let all_ok = c.checks_passed == c.checks_total
                 let bar_fg = if all_ok { th.ok.foreground } else { th.danger.foreground }
+                let badge_bg = if all_ok { sc.pill_green } else { sc.pill_red }
                 v.progress(tui.ProgressOptions {
                     foreground: bar_fg,
                     track_color: th.border,
@@ -569,7 +731,7 @@ priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
                 })
                 v.badge("${c.checks_passed}/${c.checks_total} passed", tui.Style {
                     foreground: bar_fg,
-                    background: th.raised,
+                    background: badge_bg,
                     bold: true,
                 })
             }
@@ -585,21 +747,22 @@ priv fn build_results_card(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
     }
 }
 
-priv fn build_wide_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+priv fn build_wide_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, sc: SparColors) {
     v.row(tui.Box { width: .Fill, height: .Fill, gap: 1, background: th.sunken }) { mut v =>
         if !c.brief_hidden {
             let brief_focused = c.focus == .Brief
+            let brief_bg = if brief_focused { th.base } else { sc.card_idle }
             let brief_border = if brief_focused { th.border_focus } else { th.border }
             v.col_keyed("card-brief", tui.Box {
                 width: .Percent { percent: 41 },
                 height: .Fill,
-                background: th.base,
+                background: brief_bg,
                 border: .Rounded,
                 border_color: brief_border,
                 padding: tui.Insets.x(1),
             }) { mut v =>
-                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
-                    v.row_keyed("tab-brief", tui.Box { height: .Fixed { cells: 1 }, gap: 1, background: th.base, hover_background: th.selected }) { mut v =>
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: brief_bg }) { mut v =>
+                    v.row_keyed("tab-brief", tui.Box { height: .Fixed { cells: 1 }, gap: 1, background: brief_bg, hover_background: th.selected }) { mut v =>
                         if brief_focused {
                             v.text("●", tui.TextOptions { foreground: th.accent.foreground, bold: true })
                         }
@@ -609,22 +772,29 @@ priv fn build_wide_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme)
                         })
                     }
                     v.on_click(.FocusPane(.Brief))
-                    if c.hints_shown > 0 {
-                        v.badge("${c.hints_shown}/${c.hints_total} hints", tui.Style {
-                            foreground: th.warn.foreground,
-                            background: th.raised,
-                        })
+                    if c.hints_total > 0 && !c.done {
+                        let hint_lbl = if c.hints_shown < c.hints_total { "+ Hint ${c.hints_shown}/${c.hints_total}" }
+                            else { "${c.hints_shown}/${c.hints_total} hints" }
+                        v.row_keyed("btn-hint", tui.Box { height: .Fixed { cells: 1 }, background: brief_bg, hover_background: th.selected }) { mut v =>
+                            v.badge(hint_lbl, tui.Style {
+                                foreground: th.warn.foreground,
+                                background: sc.pill_amber,
+                                bold: c.hints_shown < c.hints_total,
+                            })
+                        }
+                        v.on_click(.RunCommand(.RevealHint))
                     }
                     v.spacer(.Fill, .Fixed { cells: 1 })
-                    v.text("Alt+1", tui.TextOptions { foreground: th.faint.foreground })
-                    ghost_chip(mut v, "btn-hide-brief", "Hide", th.quiet.foreground, th.base, th, .RunCommand(.ToggleBrief))
+                    v.text("^U/^D", tui.TextOptions { foreground: th.faint.foreground })
+                    ghost_chip(mut v, "btn-hide-brief", "Hide", th.quiet.foreground, brief_bg, th, .RunCommand(.ToggleBrief))
                 }
                 v.divider(tui.DividerOptions { foreground: brief_border, border: .Single })
-                v.canvas("brief-body", tui.CanvasOptions { tag: CANVAS_BRIEF, width: .Fill, height: .Fill, background: th.base })
+                v.canvas("brief-body", tui.CanvasOptions { tag: CANVAS_BRIEF, width: .Fill, height: .Fill, background: brief_bg })
             }
         }
         v.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken }) { mut v =>
             let ed_focused = c.focus == .Code || c.focus == .Tests
+            let ed_bg = if ed_focused { th.base } else { sc.card_idle }
             let ed_border = if ed_focused { th.border_focus } else { th.border }
             let code_label = if c.code_readonly { "Code (RO)" }
                 else if c.code_dirty { "Code ●" }
@@ -635,70 +805,70 @@ priv fn build_wide_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme)
             v.col_keyed("card-editor", tui.Box {
                 width: .Fill,
                 height: .Fill,
-                background: th.base,
+                background: ed_bg,
                 border: .Rounded,
                 border_color: ed_border,
                 padding: tui.Insets.x(1),
             }) { mut v =>
-                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: ed_bg }) { mut v =>
                     tab_item(mut v, "tab-code", code_label, code_active && (!c.split_editors || c.focus == .Code),
-                        c.focus == .Code, th.base, th, .FocusPane(.Code))
+                        c.focus == .Code, ed_bg, th, .FocusPane(.Code))
                     tab_item(mut v, "tab-tests", tests_label, tests_active && (!c.split_editors || c.focus == .Tests),
-                        c.focus == .Tests, th.base, th, .FocusPane(.Tests))
+                        c.focus == .Tests, ed_bg, th, .FocusPane(.Tests))
                     if c.code_readonly && !c.tests_dirty {
-                        v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                        v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: sc.pill_amber })
                     } else if (c.editor_tab == .Code && c.code_dirty) || (c.editor_tab == .Tests && c.tests_dirty) || (c.split_editors && (c.code_dirty || c.tests_dirty)) {
-                        v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                        v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: sc.pill_amber, bold: true })
                     } else if !c.tests_state.is_empty() && !c.split_editors && c.editor_tab == .Tests {
-                        v.badge(c.tests_state, tui.Style { foreground: th.quiet.foreground, background: th.raised })
+                        v.badge(c.tests_state, tui.Style { foreground: th.warn.foreground, background: sc.pill_amber })
                     }
                     v.spacer(.Fill, .Fixed { cells: 1 })
                     if c.brief_hidden {
-                        ghost_chip(mut v, "btn-show-brief", "+ Brief", th.link.foreground, th.base, th, .RunCommand(.ToggleBrief), true)
+                        ghost_chip(mut v, "btn-show-brief", "+ Brief", th.link.foreground, ed_bg, th, .RunCommand(.ToggleBrief), true)
                     }
                     ghost_chip(mut v, "btn-split", if c.split_editors { "Tabs" } else { "Split" },
-                        th.quiet.foreground, th.base, th, .RunCommand(.ToggleSplit))
+                        th.quiet.foreground, ed_bg, th, .RunCommand(.ToggleSplit))
                     if ed_focused {
                         v.text(c.cursor_pos, tui.TextOptions { foreground: th.faint.foreground })
                     }
                 }
                 v.divider(tui.DividerOptions { foreground: ed_border, border: .Single })
                 if c.split_editors {
-                    v.col(tui.Box { width: .Fill, height: .Fill, background: th.base }) { mut v =>
+                    v.col(tui.Box { width: .Fill, height: .Fill, background: ed_bg }) { mut v =>
                         v.canvas("code-body", tui.CanvasOptions {
-                            tag: CANVAS_CODE, width: .Fill, height: .FillWeight { weight: 6 }, background: th.base,
+                            tag: CANVAS_CODE, width: .Fill, height: .FillWeight { weight: 6 }, background: ed_bg,
                         })
                         v.row_keyed("split-tests-bar", tui.Box {
                             width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
                             background: th.raised, hover_background: th.selected, padding: tui.Insets.x(1),
                         }) { mut v =>
-                            let t_fg = if c.focus == .Tests { th.title.foreground } else { th.quiet.foreground }
+                            let t_fg = if c.focus == .Tests { th.accent.foreground } else { th.quiet.foreground }
                             v.text(tests_label, tui.TextOptions { foreground: t_fg, bold: c.focus == .Tests })
                             if !c.tests_state.is_empty() {
                                 v.text(c.tests_state, tui.TextOptions { foreground: th.warn.foreground })
                             }
                             v.spacer(.Fill, .Fixed { cells: 1 })
-                            v.text("Alt+3", tui.TextOptions { foreground: th.faint.foreground })
+                            v.text("^T", tui.TextOptions { foreground: th.faint.foreground })
                         }
                         v.on_click(.FocusPane(.Tests))
                         v.canvas("tests-body", tui.CanvasOptions {
-                            tag: CANVAS_TESTS, width: .Fill, height: .FillWeight { weight: 4 }, background: th.base,
+                            tag: CANVAS_TESTS, width: .Fill, height: .FillWeight { weight: 4 }, background: ed_bg,
                         })
                     }
                 } else if c.editor_tab == .Tests {
-                    v.canvas("tests-body", tui.CanvasOptions { tag: CANVAS_TESTS, width: .Fill, height: .Fill, background: th.base })
+                    v.canvas("tests-body", tui.CanvasOptions { tag: CANVAS_TESTS, width: .Fill, height: .Fill, background: ed_bg })
                 } else {
-                    v.canvas("code-body", tui.CanvasOptions { tag: CANVAS_CODE, width: .Fill, height: .Fill, background: th.base })
+                    v.canvas("code-body", tui.CanvasOptions { tag: CANVAS_CODE, width: .Fill, height: .Fill, background: ed_bg })
                 }
             }
             if c.results_open {
-                build_results_card(mut v, c, th)
+                build_results_card(mut v, c, th, sc)
             }
         }
     }
 }
 
-priv fn build_compact_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
+priv fn build_compact_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, sc: SparColors) {
     let reading_results = c.focus == .Results || c.focus == .Output
     let split_drawer = c.results_open && !reading_results
     let border_fg = if c.focus == .Results && c.detail == .Failure { th.danger.foreground }
@@ -734,9 +904,9 @@ priv fn build_compact_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.The
                 }
                 v.spacer(.Fill, .Fixed { cells: 1 })
                 if c.focus == .Code && c.code_readonly {
-                    v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                    v.badge("Read-only", tui.Style { foreground: th.warn.foreground, background: sc.pill_amber })
                 } else if (c.focus == .Code && c.code_dirty) || (c.focus == .Tests && c.tests_dirty) {
-                    v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: th.raised })
+                    v.badge("Unsaved", tui.Style { foreground: th.warn.foreground, background: sc.pill_amber, bold: true })
                 } else if c.focus == .Results && c.detail == .Checks && c.checks_total > 0 {
                     let pen = if c.checks_passed == c.checks_total { th.ok } else { th.danger }
                     v.text("${c.checks_passed}/${c.checks_total} passed", tui.TextOptions { foreground: pen.foreground, bold: true })
@@ -760,31 +930,32 @@ priv fn build_compact_workspace(mut v: tui.View<UiClick>, c: Chrome, th: tui.The
             v.col_keyed("card-compact-results", tui.Box {
                 width: .Fill,
                 height: .Fixed { cells: 8 },
-                background: th.base,
+                background: sc.card_idle,
                 border: .Rounded,
                 border_color: drawer_border,
                 padding: tui.Insets.x(1),
             }) { mut v =>
-                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.base }) { mut v =>
-                    tab_item(mut v, "tab-results", res_label, c.results_tab == .Results, false, th.base, th, .FocusPane(.Results))
+                v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: sc.card_idle }) { mut v =>
+                    tab_item(mut v, "tab-results", res_label, c.results_tab == .Results, false, sc.card_idle, th, .FocusPane(.Results))
                     if c.detail == .Checks && c.has_output {
-                        tab_item(mut v, "tab-output", out_label, c.results_tab == .Output, false, th.base, th, .FocusPane(.Output))
+                        tab_item(mut v, "tab-output", out_label, c.results_tab == .Output, false, sc.card_idle, th, .FocusPane(.Output))
                     }
                     if c.detail == .Checks && c.checks_total > 0 {
                         let all_ok = c.checks_passed == c.checks_total
                         let bar_fg = if all_ok { th.ok.foreground } else { th.danger.foreground }
+                        let badge_bg = if all_ok { sc.pill_green } else { sc.pill_red }
                         v.badge("${c.checks_passed}/${c.checks_total} passed", tui.Style {
-                            foreground: bar_fg, background: th.raised, bold: true,
+                            foreground: bar_fg, background: badge_bg, bold: true,
                         })
                     }
                     v.spacer(.Fill, .Fixed { cells: 1 })
-                    ghost_chip(mut v, "btn-close-results", "×", th.quiet.foreground, th.base, th, .RunCommand(.CloseResults))
+                    ghost_chip(mut v, "btn-close-results", "×", th.quiet.foreground, sc.card_idle, th, .RunCommand(.CloseResults))
                 }
                 v.divider(tui.DividerOptions { foreground: drawer_border, border: .Single })
                 if c.results_tab == .Output && c.detail == .Checks {
-                    v.canvas("output-body", tui.CanvasOptions { tag: CANVAS_OUTPUT, width: .Fill, height: .Fill, background: th.base })
+                    v.canvas("output-body", tui.CanvasOptions { tag: CANVAS_OUTPUT, width: .Fill, height: .Fill, background: sc.card_idle })
                 } else {
-                    v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: th.base })
+                    v.canvas("results-body", tui.CanvasOptions { tag: CANVAS_RESULTS, width: .Fill, height: .Fill, background: sc.card_idle })
                 }
             }
         }
@@ -819,7 +990,7 @@ priv fn build_toast_strip(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme) {
         background: th.sunken, padding: tui.Insets.x(1),
     }) { mut v =>
         if !c.cue.is_empty() {
-            v.text(c.cue, tui.TextOptions { foreground: th.faint.foreground, width: .Fill })
+            v.text(c.cue, tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
         }
     }
 }
@@ -848,46 +1019,48 @@ priv fn build_action_bar(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, col
         background: th.raised, padding: tui.Insets.x(1),
     }) { mut v =>
         if c.busy {
-            primary_button(mut v, "act-cancel", "Esc Cancel", .CancelJob, th)
+            primary_button(mut v, "act-cancel", "Esc/^C Cancel", .CancelJob, th, th.danger.foreground)
         } else if !c.has_session {
-            primary_button(mut v, "act-retry", "F6 Retry", .NextRep, th)
-            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            primary_button(mut v, "act-retry", "^N Retry", .NextRep, th, th.accent.foreground)
+            action_chip(mut v, "act-hist", "^L", "History", .ToggleHistory, th)
         } else if c.done && c.demo {
-            primary_button(mut v, "act-sol", "F4 Solution", .ToggleSolution, th)
-            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            primary_button(mut v, "act-sol", "Solution", .ToggleSolution, th, th.ok.foreground)
+            action_chip(mut v, "act-hist", "^L", "History", .ToggleHistory, th)
         } else if c.done {
-            primary_button(mut v, "act-next", "F6 Next", .NextRep, th)
+            primary_button(mut v, "act-next", "^N Next", .NextRep, th, th.ok.foreground)
             action_chip(mut v, "act-sol", "F4", "Solution", .ToggleSolution, th)
-            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            action_chip(mut v, "act-hist", "^L", "History", .ToggleHistory, th)
         } else if cols >= 100 {
-            primary_button(mut v, "act-run", "F5 Run", .RunChecks, th)
-            action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
-            action_chip(mut v, "act-cmds", "Ctrl+K", "Commands", .OpenPalette, th)
+            primary_button(mut v, "act-run", "^R Run", .RunChecks, th, th.accent.foreground)
+            let toggle_lbl = if c.editor_tab == .Tests { "Code" } else { "Tests" }
+            action_chip(mut v, "act-tab", "^T", toggle_lbl, .ToggleEditorTab, th)
+            action_chip(mut v, "act-cmds", "^K", "Commands", .OpenPalette, th)
             if c.results_open && c.has_output && c.detail == .Checks {
                 if c.results_tab == .Output {
-                    action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
+                    action_chip(mut v, "act-res", "^O", "Results", .ToggleOutput, th)
                 } else {
-                    action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
+                    action_chip(mut v, "act-out", "^O", "Output", .ToggleOutput, th)
                 }
             }
-            action_chip(mut v, "act-split", "Alt+S", if c.split_editors { "Tabs" } else { "Split" }, .ToggleSplit, th)
-            action_chip(mut v, "act-hist", "F7", "History", .ToggleHistory, th)
+            action_chip(mut v, "act-split", "^\\", if c.split_editors { "Tabs" } else { "Split" }, .ToggleSplit, th)
+            action_chip(mut v, "act-hist", "^L", "History", .ToggleHistory, th)
         } else {
-            primary_button(mut v, "act-run", "F5 Run", .RunChecks, th)
+            primary_button(mut v, "act-run", "^R Run", .RunChecks, th, th.accent.foreground)
             if c.results_open && c.has_output && c.detail == .Checks {
                 if c.focus == .Output {
-                    action_chip(mut v, "act-res", "Alt+O", "Results", .ToggleOutput, th)
+                    action_chip(mut v, "act-res", "^O", "Results", .ToggleOutput, th)
                 } else {
-                    action_chip(mut v, "act-out", "Alt+O", "Output", .ToggleOutput, th)
+                    action_chip(mut v, "act-out", "^O", "Output", .ToggleOutput, th)
                 }
             } else {
-                action_chip(mut v, "act-hint", "F2", "Hint", .RevealHint, th)
+                let toggle_lbl = if c.editor_tab == .Tests { "Code" } else { "Tests" }
+                action_chip(mut v, "act-tab", "^T", toggle_lbl, .ToggleEditorTab, th)
             }
-            action_chip(mut v, "act-cmds", "Ctrl+K", "Cmds", .OpenPalette, th)
+            action_chip(mut v, "act-cmds", "^K", "Cmds", .OpenPalette, th)
         }
         v.spacer(.Fill, .Fixed { cells: 1 })
-        action_chip(mut v, "act-help", "F10", "Help", .ShowShortcuts, th)
-        action_chip(mut v, "act-quit", "Ctrl+Q", "Quit", .Quit, th)
+        action_chip(mut v, "act-help", "^/", "Help", .ShowShortcuts, th)
+        action_chip(mut v, "act-quit", "^Q", "Quit", .Quit, th)
     }
     tui.engine.NO_NODE
 }
@@ -972,7 +1145,7 @@ priv fn build_palette_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
     query_node
 }
 
-priv fn build_history_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, cols: u64, rows: u64) {
+priv fn build_history_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme, sc: SparColors, cols: u64, rows: u64) {
     let w = std.num.min(88, remaining(cols, 4))
     let h = std.num.min(22, remaining(rows, 2))
     let view_rows = history_view_rows(rows)
@@ -995,7 +1168,7 @@ priv fn build_history_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, gap: 1, background: th.overlay }) { mut v =>
             v.text("History", tui.TextOptions { foreground: th.title.foreground, bold: true })
             let count = if total == 1 { "1 attempt" } else { "$total attempts" }
-            v.badge(count, tui.Style { foreground: th.quiet.foreground, background: th.raised })
+            v.badge(count, tui.Style { foreground: th.link.foreground, background: sc.pill_blue })
             v.spacer(.Fill, .Fixed { cells: 1 })
             ghost_chip(mut v, "hist-close", "Esc Close", th.accent.foreground, th.overlay, th, .DismissModal, true)
         }
@@ -1062,7 +1235,7 @@ priv fn build_history_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Theme
         }
         v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
-            let hint = if total > 0 { "↑/↓ Select   ${st.selected + 1} of $total" } else { "Esc Close" }
+            let hint = if total > 0 { "↑/↓ or j/k Select   ${st.selected + 1} of $total" } else { "Esc Close" }
             v.text(hint, tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
             v.text("spar history for IDs", tui.TextOptions { foreground: th.faint.foreground })
         }
@@ -1098,7 +1271,7 @@ priv fn build_solution_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Them
         v.canvas("solution-body", tui.CanvasOptions { tag: CANVAS_SOLUTION, width: .Fill, height: .Fill, background: th.overlay })
         v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
         v.row(tui.Box { width: .Fill, height: .Fixed { cells: 1 }, background: th.overlay }) { mut v =>
-            v.text("1/2/3 or Tab Switch   ↑/↓ Scroll", tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
+            v.text("1/2/3 or Tab Switch   ↑/↓ or j/k Scroll", tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
             v.text("Esc Back", tui.TextOptions { foreground: th.faint.foreground })
         }
     }
@@ -1108,9 +1281,8 @@ priv fn build_solution_overlay(mut v: tui.View<UiClick>, c: Chrome, th: tui.Them
 priv fn build_solution_confirm_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64) {
     let w = std.num.min(54, remaining(cols, 4))
     let mono_like = th.depth == .Mono || th.depth == .C16
-    let ok_bg = if mono_like { ui.tokens.PackedColor.default() } else { th.accent.foreground }
-    let ok_fg = if mono_like { ui.tokens.PackedColor.default() }
-        else if !th.base.is_default() { th.base } else { th.sunken }
+    let ok_bg = if mono_like { ui.tokens.PackedColor.default() } else { th.warn.foreground }
+    let ok_fg = if mono_like { ui.tokens.PackedColor.default() } else { th.sunken }
     v.overlay("confirm-solution", tui.Overlay {
         width: .Fixed { cells: w.to_u16() },
         height: .Hug,
@@ -1141,7 +1313,7 @@ priv fn build_solution_confirm_overlay(mut v: tui.View<UiClick>, th: tui.Theme, 
     v.on_backdrop_click(.DismissModal)
 }
 
-priv fn build_replace_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64) {
+priv fn build_replace_overlay(mut v: tui.View<UiClick>, th: tui.Theme, sc: SparColors, cols: u64) {
     let w = std.num.min(60, remaining(cols, 4))
     v.overlay("replace-modal", tui.Overlay {
         width: .Fixed { cells: w.to_u16() },
@@ -1175,7 +1347,7 @@ priv fn build_replace_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64
                 width: .Fill, height: .Fixed { cells: 1 }, gap: 1,
                 background: th.overlay, hover_background: th.selected, padding: tui.Insets.x(1),
             }) { mut v =>
-                v.badge(num, tui.Style { foreground: th.accent.foreground, background: th.raised, bold: true })
+                v.badge(num, tui.Style { foreground: th.warn.foreground, background: sc.pill_amber, bold: true })
                 v.text(title, tui.TextOptions { foreground: th.title.foreground, bold: true, width: .Fixed { cells: 10 } })
                 v.text(desc, tui.TextOptions { foreground: th.quiet.foreground, width: .Fill })
             }
@@ -1209,7 +1381,7 @@ priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, r
         v.divider(tui.DividerOptions { foreground: th.border, border: .Single })
         for line in HELP.split("\n") {
             let trimmed = line.trim()
-            if trimmed == "Practice" || trimmed == "Layout & Navigation" || trimmed == "Editing" {
+            if trimmed.starts_with("Practice") || trimmed == "Layout & Navigation" || trimmed == "Editing" {
                 v.text(trimmed, tui.TextOptions { foreground: th.link.foreground, bold: true, width: .Fill })
             } else {
                 v.text(line, tui.TextOptions { foreground: th.text.foreground, width: .Fill })
@@ -1222,13 +1394,13 @@ priv fn build_help_overlay(mut v: tui.View<UiClick>, th: tui.Theme, cols: u64, r
 priv fn draw(mut g: terminal.Grid, mut w: Workspace, look: terminal.Look = default_look()) {
     let cols = g.cols
     let rows = g.rows
-    let th = tui.Theme.from_ground(look.theme, look.depth, look.ground)
+    let (th, sc) = resolve_palette(look)
     terminal.hide_cursor(mut g)
     if cols < 68 || rows < 22 {
         w.layout = Layout {}
         terminal.clear_rect(mut g, rect(0, 0, cols, rows), pen_style(th.text, th.base))
         label(mut g, 0, 0, cols, "Resize to at least 68 × 22.", pen_style(th.title, th.base, ui.tokens.ATTR_BOLD))
-        if rows > 1 { label(mut g, 0, 1, cols, "Ctrl+Q Save and quit", pen_style(th.quiet, th.base)) }
+        if rows > 1 { label(mut g, 0, 1, cols, "^Q Save and quit", pen_style(th.quiet, th.base)) }
         return
     }
     // Phase 1: declare the entire frame — cards, tabs, pills, progress bar, buttons,
@@ -1238,25 +1410,25 @@ priv fn draw(mut g: terminal.Grid, mut w: Workspace, look: terminal.Look = defau
     let find_node = tui.engine.NO_NODE
     let palette_node = tui.engine.NO_NODE
     w.ui_view.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken }) { mut v =>
-        build_header(mut v, chrome, th, cols)
+        build_header(mut v, chrome, th, sc, cols)
         let pad_x: u8 = if cols >= 100 { 1 } else { 0 }
         v.col(tui.Box { width: .Fill, height: .Fill, background: th.sunken, padding: tui.Insets.x(pad_x) }) { mut v =>
             if !chrome.has_session {
                 build_empty_workspace(mut v, chrome, th)
             } else if cols >= 100 {
-                build_wide_workspace(mut v, chrome, th)
+                build_wide_workspace(mut v, chrome, th, sc)
             } else {
-                build_compact_workspace(mut v, chrome, th)
+                build_compact_workspace(mut v, chrome, th, sc)
             }
         }
         build_toast_strip(mut v, chrome, th)
         find_node = build_action_bar(mut v, chrome, th, cols)
     }
     if chrome.modal == .Palette { palette_node = build_palette_overlay(mut w.ui_view, chrome, th, cols, rows) }
-    else if chrome.modal == .History { build_history_overlay(mut w.ui_view, chrome, th, cols, rows) }
+    else if chrome.modal == .History { build_history_overlay(mut w.ui_view, chrome, th, sc, cols, rows) }
     else if chrome.modal == .SolutionView { build_solution_overlay(mut w.ui_view, chrome, th, cols, rows) }
     else if chrome.modal == .Solution { build_solution_confirm_overlay(mut w.ui_view, th, cols) }
-    else if chrome.modal == .Replace { build_replace_overlay(mut w.ui_view, th, cols) }
+    else if chrome.modal == .Replace { build_replace_overlay(mut w.ui_view, th, sc, cols) }
     else if chrome.modal == .Help { build_help_overlay(mut w.ui_view, th, cols, rows) }
     w.ui_view.finish_build()
     tui.engine.layout(w.ui_view.decl, cols.to_u16(), rows.to_u16(), mut w.ui_laid)
@@ -1265,28 +1437,34 @@ priv fn draw(mut g: terminal.Grid, mut w: Workspace, look: terminal.Look = defau
     // Phase 2: paint base cards & chrome, then clipped workspace canvases, then modals.
     tui.engine.paint_base_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
     let l = w.launch.profile.language
+    let wide = cols >= 100
     if w.session is .Some(s) {
-        draw_article(mut g, mut w.brief, w.layout.brief, l, w.focus == .Brief, true, th, th.base)
+        let brief_bg = if !wide || w.focus == .Brief { th.base } else { sc.card_idle }
+        let ed_bg = if !wide || w.focus == .Code || w.focus == .Tests { th.base } else { sc.card_idle }
+        let res_bg = if w.focus == .Results || w.focus == .Output { th.base } else { sc.card_idle }
+        draw_article(mut g, mut w.brief, w.layout.brief, l, w.focus == .Brief, .Brief, th, sc, brief_bg)
         let typing = !w.busy && !w.done() && w.modal == .None
         let code_query = if w.modal == .Find && w.target == .Code { w.search.clone() } else { "" }
         draw_editor(mut g, mut w.code, w.layout.code, w.focus == .Code,
-            typing && w.focus == .Code && s.rep.mode != .Test, "", th, th.base, code_query)
+            typing && w.focus == .Code && s.rep.mode != .Test, "", th, sc, ed_bg, code_query)
         let example = if w.done() { "" } else if l == .Python { "assert solve(value) == expected" }
             else { "assert.deepEqual(solve(value), expected)" }
         let tests_query = if w.modal == .Find && w.target == .Tests { w.search.clone() } else { "" }
         draw_editor(mut g, mut w.tests, w.layout.tests, w.focus == .Tests,
-            typing && w.focus == .Tests, example, th, th.base, tests_query)
+            typing && w.focus == .Tests, example, th, sc, ed_bg, tests_query)
+        let res_kind: DocKind = if w.detail == .Failure { .Brief } else { .Plain }
         draw_article(mut g, mut w.results, w.layout.results, l, w.focus == .Results,
-            w.detail == .Failure, th, th.base, w.detail == .Checks, "No checks yet.")
+            res_kind, th, sc, res_bg, w.detail == .Checks, "No checks yet.")
         draw_article(mut g, mut w.output, w.layout.output, l, w.focus == .Output,
-            false, th, th.base, false, "No output.")
+            .Output, th, sc, res_bg, false, "No output.")
     } else {
+        let empty_kind: DocKind = if w.detail == .Failure { .Brief } else { .Plain }
         draw_article(mut g, mut w.results, w.layout.results, l, false,
-            w.detail == .Failure, th, th.base, false, "Generation uses your Codex allowance.")
+            empty_kind, th, sc, th.base, false, "Generation uses your Codex allowance.")
     }
     tui.engine.paint_overlays_with_scratch(w.ui_view.decl, w.ui_laid, th, mut g, mut w.ui_scratch)
     if w.modal == .SolutionView && !w.layout.solution.is_empty() {
-        draw_article(mut g, mut w.solution_doc, w.layout.solution, l, true, true, th, th.overlay, false, "No solution available.")
+        draw_article(mut g, mut w.solution_doc, w.layout.solution, l, true, .Brief, th, sc, th.overlay, false, "No solution available.")
     }
 
     // Place hardware cursor cleanly for Palette and Find inputs.

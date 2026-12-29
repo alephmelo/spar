@@ -264,7 +264,7 @@ pub fn Workspace.save(mut w: Workspace, mut db: bsqlite.Database, action: Save) 
         if w.session is .Some(updated) { w.brief.set(brief(updated)) }
         w.brief_hidden = false
         if shown_hints > prev_hints {
-            w.notify(.Warn, "Hint $shown_hints of $total_hints revealed at top of Brief (Alt+1 to read).")
+            w.notify(.Warn, "Hint $shown_hints of $total_hints revealed at top of Brief (^U/^D to scroll).")
         } else {
             w.notify(.Info, "All $total_hints hints are already shown in Brief.")
         }
@@ -298,7 +298,7 @@ pub fn Workspace.finished(mut w: Workspace, mut db: bsqlite.Database, move outco
             w.checks()
             if w.focus == .Output && w.output.source.is_empty() { w.focus = .Results }
             if passed {
-                let next_hint = if w.launch.demo { "Preview complete." } else { "Press F6 for next rep." }
+                let next_hint = if w.launch.demo { "Preview complete." } else { "Press ^N for next rep." }
                 w.notify(.Ok, "Passed all $total/$total checks — $next_hint")
             } else {
                 let failed = total - ok_count

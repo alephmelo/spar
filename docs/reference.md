@@ -54,10 +54,10 @@ to new exercises. Run `./spar topics` to list topics and minimum durations.
 ## Editor
 
 At 100 columns or wider, **Brief** appears beside a tabbed **Code** / **Tests**
-editor card. Press `Control+B` to hide **Brief** (Zen mode) or `Alt+S` to split
-**Code** and **Tests**. On narrower terminals, panes appear as tabs in one card.
-Press `Control+K` (or click tabs and footer actions) to run commands without
-memorizing function keys.
+editor card. Press `Control+B` to hide **Brief** (Zen mode), `Control+T` to
+switch between **Code** and **Tests**, or `Control+\` to split them. On narrower
+terminals, panes appear as tabs in one card. Press `Control+K` (or click tabs
+and footer actions) to run commands without function or Option keys.
 
 Implement `solve(value)` as a synchronous function with JSON-compatible input
 and output. In **Tests**, Python provides `solve`. TypeScript provides `solve`
@@ -71,19 +71,23 @@ last version you checked.
 
 ### Practice shortcuts
 
+All primary shortcuts use `Control` (shown as `^` in the UI) so they work on
+macOS without `Fn` or Option-as-Meta settings. `F1`–`F10`, `Alt`, and `Command`
+(in Kitty-protocol terminals) also work.
+
 | Key | Action |
 | --- | --- |
 | `Control+K` or `Control+P` | Open the fuzzy command palette. |
-| `F5` or `Control+R` | Run checks on a snapshot of both files. |
-| `F6` | Start the next exercise after a pass or retry preparation. |
-| `F2` | Reveal the next hint at the top of **Brief**. |
-| `F3` | Open the file in `$VISUAL`, `$EDITOR`, or `vi`, in that order. |
-| `F4` | Open the tabbed **Solution** modal (reference code, reference tests, explanation). Confirm the first reveal during an attempt. |
-| `F7` or `Alt+5` | Open the **History** table modal. |
-| `F8` | Replace the exercise and record why (`too large`, `unclear`, `broken`, or `too easy`). |
-| `F9` | Generate and queue one exercise with Codex. |
-| `F10` | Show or hide shortcuts. |
-| `Esc` | Close a modal or drawer, return to the previous pane, or cancel a running job. |
+| `Control+R` or `F5` | Run checks on a snapshot of both files. |
+| `Control+N` or `F6` | Start the next exercise after a pass or retry preparation. |
+| Click `+ Hint` or `F2` | Reveal the next hint at the top of **Brief** (also `h` when reading **Brief**). |
+| `Control+E` or `F3` | Open the file in `$VISUAL`, `$EDITOR`, or `vi`, in that order. |
+| `Control+K` → `solution` or `F4` | Open the tabbed **Solution** modal (reference code, reference tests, explanation). Confirm the first reveal during an attempt. |
+| `Control+L` or `F7` | Open the **History** table modal. |
+| `Control+K` → `replace` or `F8` | Replace the exercise and record why (`too large`, `unclear`, `broken`, or `too easy`). |
+| `Control+K` → `queue` or `F9` | Generate and queue one exercise with Codex. |
+| `Control+/` or `F10` | Show or hide shortcuts. |
+| `Esc` (or `Control+C` while busy) | Close a modal or drawer, return to the previous pane, or cancel a running job. |
 | `Control+S` | Save the draft. |
 | `Control+Q` | Save and quit. |
 
@@ -91,16 +95,16 @@ last version you checked.
 
 | Key | Action |
 | --- | --- |
-| `Alt+1`, `Alt+2`, `Alt+3`, `Alt+4` | Focus **Brief**, **Code**, **Tests**, or **Results**, respectively. |
+| `Control+T` | Switch between **Code** and **Tests**. |
 | `Control+B` | Show or hide **Brief** (Zen mode). |
-| `Alt+S` | Toggle between tabbed and split **Code** / **Tests** editors. |
-| `Alt+O` or `Control+O` | Switch between **Output** and **Results**. |
-| `Shift+Tab` | Focus the next pane. |
-| `F1` | Go to the start of **Brief**. |
-| `Alt+Up Arrow` or `Alt+Down Arrow` | Scroll **Brief** without moving the editor cursor. |
-| `Alt+Page Up` or `Alt+Page Down` | Scroll **Brief** by one page. |
+| `Control+\` or `Alt+S` | Toggle between tabbed and split **Code** / **Tests** editors. |
+| `Control+O` or `Alt+O` | Switch between **Output** and **Results**. |
+| `Control+U` / `Control+D` | Scroll **Brief** up or down without moving the editor cursor. |
+| `Shift+Tab` or `Control+]` | Focus the next pane. |
+| `Alt+1`–`4` or `Command+1`–`4` | Focus **Brief**, **Code**, **Tests**, or **Results**. |
 | `Control+F` | Find text in the active editor. Press `Enter` for the next match. |
 | `Control+G` | Repeat the search. |
+| `Option+Left` / `Option+Right` | Jump by word (`Option+Backspace` deletes previous word). |
 | `Shift` + an arrow key | Extend the selection. |
 | `Control+A` | Select all text in the current editor. |
 | `Control+C`, `Control+X`, `Control+V` | Copy, cut, or paste. |

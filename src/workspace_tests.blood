@@ -39,7 +39,7 @@ test "compact tabbed card, wide cards, Zen mode, Split view, and modals pass ful
             let screen = screen_text(g)
             assert screen.contains("The cache that never forgets")
             assert screen.contains("Brief") && screen.contains("Code") && screen.contains("Tests")
-            assert screen.contains("F5 Run") && screen.contains("Ctrl+Q Quit")
+            assert screen.contains("^R Run") && screen.contains("^Q Quit")
             assert !screen.contains("Reference tests") && !screen.contains("Hint 1")
             assert g.cursor_visible == (focus == .Code || focus == .Tests)
             if cols < 100 {
@@ -53,14 +53,22 @@ test "compact tabbed card, wide cards, Zen mode, Split view, and modals pass ful
                 }
             } else {
                 // Wide layout always shows Brief alongside the active editor card.
-                assert screen.contains("Fix solve(value)")
+                assert screen.contains("Fix solve(value)") && screen.contains("+ Hint 0/3")
                 if focus == .Code { assert screen.contains("export function solve") }
                 if focus == .Tests { assert screen.contains("assert.deepEqual") }
             }
         }
     }
 
-    // Wide Zen mode (Ctrl+B) hides Brief and expands editor to full width with clickable + Brief restore.
+    // Rich dark and light palettes expose distinct surface depth and multi-hue syntax colors.
+    let (dark_th, dark_sc) = resolve_palette(default_look())
+    assert dark_th.sunken != dark_th.base && dark_th.base != dark_th.raised && dark_th.raised != dark_th.selected
+    assert dark_sc.kw != dark_sc.func && dark_sc.func != dark_sc.ty && dark_sc.str_lit != dark_sc.num
+    let light_look = terminal.Look { theme: ui.tokens.Theme.Light, depth: std.sys.ColorDepth.Truecolor }
+    let (light_th, light_sc) = resolve_palette(light_look)
+    assert light_th.base != dark_th.base && light_sc.kw != light_sc.str_lit
+
+    // Wide Zen mode (^B) hides Brief and expands editor to full width with clickable + Brief restore.
     let wide = terminal.new_grid(110, 30)
     w.results_open = false
     w.brief_hidden = true
@@ -70,7 +78,7 @@ test "compact tabbed card, wide cards, Zen mode, Split view, and modals pass ful
     assert w.layout.brief.is_empty() && w.layout.code.w.to_u64() > 95
     assert screen_text(wide).contains("+ Brief")
 
-    // Wide Split view (Alt+S) shows both Code and Tests canvases simultaneously.
+    // Wide Split view (^\) shows both Code and Tests canvases simultaneously.
     w.brief_hidden = false
     w.split_editors = true
     w.focus_pane(.Code)
@@ -111,7 +119,7 @@ test "compact tabbed card, wide cards, Zen mode, Split view, and modals pass ful
     draw(mut compact, mut w)
     assert_frame_clean(w, compact)
     let help_screen = screen_text(compact)
-    assert help_screen.contains("Shortcuts") && help_screen.contains("Ctrl+B") && help_screen.contains("Alt+S") && help_screen.contains("Tab / Enter")
+    assert help_screen.contains("Shortcuts") && help_screen.contains("^B") && help_screen.contains("^\\") && help_screen.contains("Tab / Enter")
 
     w.modal = .Solution
     draw(mut compact, mut w)
@@ -161,30 +169,35 @@ test "command palette fuzzy-filters commands, renders cleanly, and routes clicks
     draw(mut wide, mut w)
     assert_frame_clean(w, wide)
     let base_text = screen_text(wide)
-    assert base_text.contains("2 queued") && base_text.contains("Ctrl+K Commands") && base_text.contains("Editing Code")
+    assert base_text.contains("2 queued") && base_text.contains("^K Commands") && base_text.contains("Editing Code")
 
-    // Clicking the primary F5 Run button and Ctrl+K chip in the footer route cleanly.
+    // Clicking the primary ^R Run button and ^K chip in the footer route cleanly.
     let footer_row = wide.rows - 1
     let footer_line = ""
     for x in 0..wide.cols { footer_line.push(terminal.cell_text(wide, x, footer_row)) }
-    let run_col = std.text.str_width(footer_line[0..footer_line.find("F5 Run")?])
+    let run_col = std.text.str_width(footer_line[0..footer_line.find("^R Run")?])
     assert hit_click(w.ui_view, w.ui_laid, run_col, footer_row) == .RunCommand(.RunChecks)
-    let cmd_col = std.text.str_width(footer_line[0..footer_line.find("Ctrl+K")?])
+    let cmd_col = std.text.str_width(footer_line[0..footer_line.find("^K")?])
     assert hit_click(w.ui_view, w.ui_laid, cmd_col, footer_row) == .RunCommand(.OpenPalette)
 
-    // Clicking the Tests tab in the editor card header switches focus to Tests.
+    // Clicking the Tests tab and the + Hint pill in the card headers route cleanly.
     let found_tab = false
+    let found_hint = false
     for row in 0..6 {
         let line = ""
         for x in 0..wide.cols { line.push(terminal.cell_text(wide, x, row)) }
-        if (try line.find("Tests")) is .Ok(off) {
+        if !found_tab && (try line.find("Tests")) is .Ok(off) {
             let col = std.text.str_width(line[0..off])
             assert hit_click(w.ui_view, w.ui_laid, col, row) == .FocusPane(.Tests)
             found_tab = true
-            break
+        }
+        if !found_hint && (try line.find("+ Hint")) is .Ok(off) {
+            let col = std.text.str_width(line[0..off])
+            assert hit_click(w.ui_view, w.ui_laid, col, row) == .RunCommand(.RevealHint)
+            found_hint = true
         }
     }
-    assert found_tab
+    assert found_tab && found_hint
 
     // Open Command Palette and fuzzy-filter.
     w.modal = .Palette

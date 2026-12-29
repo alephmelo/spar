@@ -1,23 +1,22 @@
 namespace spar
 
-priv const HELP: str = r#"Practice
-F5 / Ctrl+R  Run checks          Ctrl+K/P  Command palette
-F2           Hint (top of Brief) F6        Next rep / retry
-F4           Solution modal      F7/Alt+5  History table
-F8           Replace rep         F9        Queue rep (Codex)
+priv const HELP: str = r#"Practice (^ = Control; F1–F10 & Cmd also work)
+^R           Run checks          ^K / ^P  Command palette
+^N           Next rep / retry    ^L       History table
+^E           External editor     + Hint   Click in Brief / F2
+^K sol / rep Solution / Replace  ^/       Shortcuts
 
 Layout & Navigation
-Alt+1…4      Brief, Code, Tests, Results
-Ctrl+B       Zen (hide Brief)    Alt+S     Split / Tabs
-Alt+O/Ctrl+O Output / Results    F1        Brief start
-Alt+↑/↓/PgUp Scroll brief        Shift+Tab Next pane
-Click/wheel  Tabs, buttons, drag Esc       Back / close
+^T           Switch Code / Tests ^\       Split / Tabs
+^B           Zen (hide Brief)    ^O       Output / Results
+^U / ^D      Scroll Brief        Shift+Tab Next pane
+Esc / ^C     Back / close / stop Click    Tabs, buttons, drag
 
 Editing
-Ctrl+F / G   Find / next match   F3        External editor
-Ctrl+Z / Y   Undo / redo         Ctrl+S    Save draft
-Ctrl+C/X/V   Copy / cut / paste  Ctrl+A    Select all
-Tab / Enter  Indent / newline    Ctrl+Q    Save and quit"#
+^F / ^G      Find / next match   ⌥← / ⌥→  Jump word
+^Z / ^Y      Undo / redo         ^S       Save draft
+^C / ^X / ^V Copy / cut / paste  ^A       Select all
+Tab / Enter  Indent / newline    ^Q       Save and quit"#
 
 priv fn brief(s: Session) -> str {
     let r = s.rep
@@ -91,12 +90,16 @@ priv fn format_value(v: std.json.Value, width: u64, depth: u64, prefix: u64) -> 
     "$left\n  $block\n$right"
 }
 
+@derive(Copy, std.Eq)
+pub enum DocKind { Plain, Brief, Output }
+
 pub struct Fragment { pub text: str, pub tone: syntax.Tone }
 pub struct RichRow { pub pieces: Vec<Fragment> = [] }
 pub struct Article {
     pub source: str = ""
     pub rows: Vec<RichRow> = []
     pub width: u64 = 0
+    pub kind: DocKind = .Plain
     pub top: u64 = 0
 }
 
@@ -183,19 +186,266 @@ priv fn heading(line: str) -> Option<str> {
     }
 }
 
-pub fn Article.layout(mut a: Article, width: u64, language: Language, markup: bool) {
-    if a.width == width && !a.rows.is_empty() { return }
+priv fn is_caret_line(trimmed: str) -> bool {
+    if trimmed.is_empty() { return false }
+    let marks = false
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == '^' || b == '~' { marks = true }
+        else if b != ' ' { return false }
+    }
+    marks
+}
+
+priv fn is_error_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let first = name.byte(0)
+    if first < 'A' || first > 'Z' { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    name.ends_with("Error") || name.ends_with("Exception") || name.ends_with("Warning")
+        || name.ends_with("Exit") || name == "KeyboardInterrupt"
+}
+
+priv fn push_span(mut spans: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end > start { spans.push(syntax.Span { start, end, tone }) }
+}
+
+priv fn req_prefix_end(line: str) -> u64 {
+    if line.len() < 3 || line.byte(0) != 'R' { return 0 }
+    let i: u64 = 1
+    while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    if i > 1 && i < line.len() && line.byte(i) == ' ' { i } else { 0 }
+}
+
+priv fn output_header_spans(line: str) -> Vec<syntax.Span> {
+    let spans: Vec<syntax.Span> = []
+    let body_end = line.len()
+    let suffix_tone = syntax.Tone.Plain
+    let out_tag = " · stdout"
+    let err_tag = " · stderr"
+    if line.ends_with(out_tag) {
+        body_end = line.len() - out_tag.len()
+        suffix_tone = .Constant
+    } else if line.ends_with(err_tag) {
+        body_end = line.len() - err_tag.len()
+        suffix_tone = .Deletion
+    }
+    let req_end = req_prefix_end(line)
+    if req_end > 0 && req_end <= body_end {
+        push_span(mut spans, 0, req_end, .Type)
+        push_span(mut spans, req_end, body_end, .Info)
+    } else {
+        push_span(mut spans, 0, body_end, .Info)
+    }
+    if body_end < line.len() { push_span(mut spans, body_end, line.len(), suffix_tone) }
+    spans
+}
+
+priv fn output_py_frame_spans(line: str) -> Vec<syntax.Span> {
+    let spans: Vec<syntax.Span> = []
+    let .Ok(f_pos) = try line.find("File \"") else { return spans }
+    let path_start = f_pos + 5
+    let .Ok(q_end) = try std.text.find_from(line, "\"", path_start + 1) else { return spans }
+    push_span(mut spans, 0, path_start, .Comment)
+    push_span(mut spans, path_start, q_end + 1, .Type)
+    let cur = q_end + 1
+    if (try std.text.find_from(line, ", line ", cur)) is .Ok(l_pos) {
+        let num_start = l_pos + 7
+        push_span(mut spans, cur, num_start, .Comment)
+        let num_end = num_start
+        while num_end < line.len() && line.byte(num_end) >= '0' && line.byte(num_end) <= '9' { num_end += 1 }
+        push_span(mut spans, num_start, num_end, .Number)
+        cur = num_end
+    }
+    if (try std.text.find_from(line, ", in ", cur)) is .Ok(in_pos) {
+        push_span(mut spans, cur, in_pos + 5, .Comment)
+        push_span(mut spans, in_pos + 5, line.len(), .Function)
+    } else {
+        push_span(mut spans, cur, line.len(), .Comment)
+    }
+    spans
+}
+
+priv fn split_path_loc(mut spans: Vec<syntax.Span>, line: str, start: u64, end: u64) {
+    // Split trailing `:line` or `:line:col` off a file path or URL.
+    let loc = end
+    let saw_colon = false
+    loop (i: u64 = end) {
+        if i <= start { break }
+        let b = line.byte(i - 1)
+        if b >= '0' && b <= '9' { continue(i - 1) }
+        if b == ':' && i < end && line.byte(i) >= '0' && line.byte(i) <= '9' {
+            loc = i - 1
+            saw_colon = true
+            continue(i - 1)
+        }
+        break
+    }
+    if saw_colon && loc > start {
+        push_span(mut spans, start, loc, .Type)
+        push_span(mut spans, loc, end, .Number)
+    } else {
+        push_span(mut spans, start, end, .Type)
+    }
+}
+
+priv fn output_node_frame_spans(line: str) -> Vec<syntax.Span> {
+    let spans: Vec<syntax.Span> = []
+    let .Ok(at_pos) = try line.find("at ") else { return spans }
+    let rest = at_pos + 3
+    push_span(mut spans, 0, rest, .Comment)
+    if (try std.text.find_from(line, " (", rest)) is .Ok(open_p) && line.ends_with(")") {
+        push_span(mut spans, rest, open_p, .Function)
+        push_span(mut spans, open_p, open_p + 2, .Punctuation)
+        split_path_loc(mut spans, line, open_p + 2, line.len() - 1)
+        push_span(mut spans, line.len() - 1, line.len(), .Punctuation)
+    } else {
+        split_path_loc(mut spans, line, rest, line.len())
+    }
+    spans
+}
+
+priv fn push_message_spans(mut spans: Vec<syntax.Span>, line: str, from: u64) {
+    let i = from
+    let n = line.len()
+    while i < n {
+        let b = line.byte(i)
+        if b == '\'' || b == '"' {
+            let j = i + 1
+            while j < n && line.byte(j) != b { j += 1 }
+            if j < n {
+                push_span(mut spans, i, j + 1, .StringLit)
+                i = j + 1
+                continue
+            }
+        }
+        if b >= '0' && b <= '9' {
+            let prev_ok = i == from || !((line.byte(i - 1) >= 'a' && line.byte(i - 1) <= 'z')
+                || (line.byte(i - 1) >= 'A' && line.byte(i - 1) <= 'Z') || line.byte(i - 1) == '_')
+            if prev_ok {
+                let j = i + 1
+                while j < n && line.byte(j) >= '0' && line.byte(j) <= '9' { j += 1 }
+                let next_ok = j == n || !((line.byte(j) >= 'a' && line.byte(j) <= 'z')
+                    || (line.byte(j) >= 'A' && line.byte(j) <= 'Z') || line.byte(j) == '_')
+                if next_ok {
+                    push_span(mut spans, i, j, .Number)
+                    i = j
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn output_error_spans(line: str) -> Option<Vec<syntax.Span>> {
+    let .Ok(colon) = try line.find(":") else {
+        if is_error_name(line) { return .Some([syntax.Span { start: 0, end: line.len(), tone: .Deletion }]) }
+        return .None
+    }
+    let head = line[0..colon]
+    let name_end = head.find(" [") ?? head.len()
+    let name: view str = head[0..name_end]
+    if !is_error_name(name.to_owned()) { return .None }
+    let spans: Vec<syntax.Span> = []
+    push_span(mut spans, 0, colon + 1, .Deletion)
+    push_message_spans(mut spans, line, colon + 1)
+    .Some(spans)
+}
+
+pub fn Article.layout(mut a: Article, width: u64, language: Language, kind: DocKind) {
+    if a.width == width && a.kind == kind && !a.rows.is_empty() { return }
     a.rows.clear()
     a.width = std.num.max(1, width)
+    a.kind = kind
     let ext = language.extension()
     let lexer = syntax.start(ext)
     let fence = ""
     let signature = false
+    let prev_blank = true
+    let after_file_frame = false
+    let after_code_line = false
+    let in_diff = false
     let lines = a.source.split("\n")
     for line in lines {
-        if !markup {
+        if kind == .Plain {
             let indent = if line.starts_with("   ") { "   " } else { "" }
             push_line(mut a, line, [], .Plain, indent)
+            continue
+        }
+        if kind == .Output {
+            let raw = line.trim()
+            if raw.is_empty() {
+                prev_blank = true
+                after_file_frame = false
+                after_code_line = false
+                in_diff = false
+                push_line(mut a, line, [], .Plain)
+                continue
+            }
+            if prev_blank && !line.starts_with(" ") {
+                prev_blank = false
+                after_file_frame = false
+                after_code_line = false
+                in_diff = false
+                push_line(mut a, line, output_header_spans(line), .Info)
+                continue
+            }
+            prev_blank = false
+            if raw.starts_with("Traceback (most recent call last):") || raw.starts_with("During handling of the above exception") {
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, [], .Deletion)
+            } else if raw.starts_with("File \"") {
+                after_file_frame = true
+                after_code_line = false
+                push_line(mut a, line, output_py_frame_spans(line), .Plain)
+            } else if after_file_frame && line.starts_with("    ") {
+                after_file_frame = false
+                after_code_line = true
+                lexer = syntax.start(ext)
+                code_line(mut a, line, mut lexer)
+            } else if after_code_line && is_caret_line(raw) {
+                after_code_line = false
+                push_line(mut a, line, [], .Deletion)
+            } else if raw.starts_with("at ") && line.starts_with("  ") {
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, output_node_frame_spans(line), .Plain)
+            } else if raw == "Module could not load" || raw == "[output truncated]" {
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, [], .Comment)
+            } else if raw.starts_with("+ actual - expected") {
+                in_diff = true
+                after_file_frame = false
+                after_code_line = false
+                let spans: Vec<syntax.Span> = []
+                if (try line.find("+ actual")) is .Ok(p) { push_span(mut spans, p, p + 8, .Addition) }
+                if (try line.find("- expected")) is .Ok(p) { push_span(mut spans, p, p + 10, .Deletion) }
+                push_line(mut a, line, spans, .Comment)
+            } else if raw.starts_with("Expected values to be strictly") {
+                in_diff = true
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, [], .Deletion)
+            } else if in_diff && raw.starts_with("+") {
+                push_line(mut a, line, [], .Addition)
+            } else if in_diff && raw.starts_with("-") {
+                push_line(mut a, line, [], .Deletion)
+            } else if output_error_spans(line) is .Some(err_spans) {
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, err_spans, .Plain)
+            } else {
+                after_file_frame = false
+                after_code_line = false
+                push_line(mut a, line, [], .Plain)
+            }
             continue
         }
         let raw = line.trim()
